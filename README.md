@@ -271,13 +271,18 @@ dashboard instead of plain log lines (`--no-tui` forces plain logging, e.g. for 
 - **Header**: version, listen address, mode, uptime; the active engine/model line shows the
   loaded live model id, how many requests are serving and how many are queued behind a switch.
 - **CATALOG**: all namespaced model ids with state (`>` active, `*` loaded, `-` idle).
+  Long catalogs scroll with `↑`/`↓`, `PgUp`/`PgDn`, `Home` and `End`.
 - **TRAFFIC**: in-flight, queued, totals ok/err, token in/out (counted from the engines' OpenAI
   `usage` objects - JSON bodies and SSE `usage` chunks; engines that do not report usage show 0),
   last model, and a req/s sparkline (2 min).
 - **SYSTEM**: total + per-core CPU utilisation, RAM/swap (free + used), per-GPU name, temp,
   utilisation and VRAM used/total (via `nvidia-smi`, or AMD sysfs on Linux; "n/a" when neither
-  is available).
+  is available). Percentages and GPU temperatures are colour-coded (green / yellow / red).
 - **LOG**: the tail of the normal log stream (warnings highlighted).
+
+The middle panels and their bars scale with the terminal size instead of staying fixed to the
+left/top corner. On Windows, per-core CPU utilisation uses `NtQuerySystemInformation` with
+`SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION`; the CPU core list shows more cores in taller terminals.
 
 Keys: `q` quit (same graceful shutdown as Ctrl+C), `r` refresh the catalog, `s` stop the active
 engine and `m` cycle engine mode - both ask for a second press to confirm.

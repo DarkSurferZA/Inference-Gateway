@@ -3095,6 +3095,9 @@ pub fn startup_detect(gw: &Arc<Gateway>) {
         EngineKind::Strata => remember_strata_live(gw, &adopted_target, &live_model, &live_aliases),
         _ => remember_generic_live(gw, kind, &ids),
     }
+    // remember_* invalidates the catalog after adopting a live engine; rebuild it so
+    // the TUI and /v1/models are populated without waiting for the first proxied request.
+    get_catalog(gw, true);
 }
 
 // ---------------------------------------------------------------------------

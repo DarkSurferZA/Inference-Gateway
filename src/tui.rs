@@ -54,92 +54,121 @@ pub fn run(gw: Arc<Gateway>, snap: Arc<Mutex<Snapshot>>) {
     };
     log::set_tui_active(true);
 
-    let mut confirm: Option<(char, Instant)> = None;
-    let mut status: Option<(String, Instant)> = None;
+    let mut state = TuiState::default();
     loop {
-        if let Err(e) = term.draw(|f| ui(f, &gw, &snap, &confirm, &status)) {
+        if let Err(e) = term.draw(|f| ui(f, &gw, &snap, &mut state)) {
             warnlog!("TUI: draw failed ({}); falling back to line logging", e);
             break;
         }
         if let Ok(true) = event::poll(Duration::from_millis(250)) {
             if let Ok(Event::Key(k)) = event::read() {
                 if k.kind == KeyEventKind::Press {
-                    handle_key(&gw, k.code, &mut confirm, &mut status);
+                    handle_key(&gw, k.code, &mut state);
                 }
             }
         }
-        if confirm.map(|(_, t)| t.elapsed() > Duration::from_secs(3)).unwrap_or(false) {
-            confirm = None;
+        if state
+            .confirm
+            .map(|(_, t)| t.elapsed() > Duration::from_secs(3))
+            .unwrap_or(false)
+        {
+            state.confirm = None;
         }
-        if status.as_ref().map(|(_, t)| t.elapsed() > Duration::from_secs(6)).unwrap_or(false) {
-            status = None;
+        if state
+            .status
+            .as_ref()
+            .map(|(_, t)| t.elapsed() > Duration::from_secs(6))
+            .unwrap_or(false)
+        {
+            state.status = None;
         }
     }
     log::set_tui_active(false);
     restore_terminal();
 }
 
-fn handle_key(
-    gw: &Arc<Gateway>,
-    code: KeyCode,
-    confirm: &mut Option<(char, Instant)>,
-    status: &mut Option<(String, Instant)>,
-) {
-    let key = match code {
-        KeyCode::Char(c) => c,
-        KeyCode::Esc => {
-            quit(gw);
-            return;
-        }
-        _ => return,
-    };
-    let say = |msg: &str, status: &mut Option<(String, Instant)>| {
-        *status = Some((msg.to_string(), Instant::now()));
-    };
-    match key {
-        'q' => quit(gw),
-        'r' => {
-            let g = gw.clone();
-            thread::spawn(move || {
-                engine::get_catalog(&g, true);
-            });
-            say("catalog refresh requested", status);
-        }
-        's' | 'm' => {
-            let armed = confirm.map(|(c, _)| c == key).unwrap_or(false);
-            if !armed {
-                *confirm = Some((key, Instant::now()));
-                say(
-                    if key == 's' {
-                        "press s AGAIN to STOP the active engine"
-                    } else {
-                        "press m AGAIN to cycle engine mode"
-                    },
-                    status,
-                );
+#[derive(Default)]
+struct TuiState {
+    confirm: Option<(char, Instant)>,
+    status: Option<(String, Instant)>,
+    catalog_scroll: usize,
+}
+
+fn set_status(state: &mut TuiState, msg: &str) {
+    state.status = Some((msg.to_string(), Instant::now()));
+}
+
+fn handle_key(gw: &Arc<Gateway>, code: KeyCode, state: &mut TuiState) {
+    match code {
+        KeyCode::Char(c) => {
+            if c == 'q' {
+                quit(gw);
                 return;
             }
-            *confirm = None;
-            let g = gw.clone();
-            if key == 's' {
+            if c == 'r' {
+                let g = gw.clone();
                 thread::spawn(move || {
-                    if let Err(e) = engine::stop_engine(&g) {
-                        warnlog!("TUI stop failed: {}", e.message);
-                    }
+                    engine::get_catalog(&g, true);
                 });
-                say("stop requested (drains in-flight requests)", status);
-            } else {
-                let next = next_mode(gw.mode(), gw);
-                thread::spawn(move || {
-                    if let Err(e) = engine::switch_mode(&g, next) {
-                        warnlog!("TUI mode switch failed: {}", e.message);
-                    }
-                });
-                say(
-                    &format!("engine mode -> {}", next.as_str()),
-                    status,
-                );
+                set_status(state, "catalog refresh requested");
+                return;
             }
+            if c == 's' || c == 'm' {
+                let armed = state.confirm.map(|(k, _)| k == c).unwrap_or(false);
+                if !armed {
+                    state.confirm = Some((c, Instant::now()));
+                    set_status(
+                        state,
+                        if c == 's' {
+                            "press s AGAIN to STOP the active engine"
+                        } else {
+                            "press m AGAIN to cycle engine mode"
+                        },
+                    );
+                    return;
+                }
+                state.confirm = None;
+                let g = gw.clone();
+                if c == 's' {
+                    thread::spawn(move || {
+                        if let Err(e) = engine::stop_engine(&g) {
+                            warnlog!("TUI stop failed: {}", e.message);
+                        }
+                    });
+                    set_status(state, "stop requested (drains in-flight requests)");
+                } else {
+                    let next = next_mode(gw.mode(), gw);
+                    thread::spawn(move || {
+                        if let Err(e) = engine::switch_mode(&g, next) {
+                            warnlog!("TUI mode switch failed: {}", e.message);
+                        }
+                    });
+                    set_status(state, &format!("engine mode -> {}", next.as_str()));
+                }
+                return;
+            }
+            return;
+        }
+        KeyCode::Up => {
+            state.catalog_scroll = state.catalog_scroll.saturating_sub(1);
+        }
+        KeyCode::Down => {
+            state.catalog_scroll = state.catalog_scroll.saturating_add(1);
+        }
+        KeyCode::PageUp => {
+            state.catalog_scroll = state.catalog_scroll.saturating_sub(10);
+        }
+        KeyCode::PageDown => {
+            state.catalog_scroll = state.catalog_scroll.saturating_add(10);
+        }
+        KeyCode::Home => {
+            state.catalog_scroll = 0;
+        }
+        KeyCode::End => {
+            state.catalog_scroll = usize::MAX;
+        }
+        KeyCode::Esc => {
+            quit(gw);
         }
         _ => {}
     }
@@ -190,19 +219,35 @@ fn ui(
     f: &mut ratatui::Frame,
     gw: &Arc<Gateway>,
     snap: &Arc<Mutex<Snapshot>>,
-    confirm: &Option<(char, Instant)>,
-    status: &Option<(String, Instant)>,
+    state: &mut TuiState,
 ) {
     let area = f.area();
-    let mid_h = if area.height >= 26 { 15 } else { area.height.saturating_sub(6).max(6) };
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let height = area.height as usize;
+    let top_h = if height < 8 {
+        1
+    } else if height < 16 {
+        height.saturating_sub(6).max(1) as u16
+    } else {
+        (((height * 2) / 5).max(8))
+            .min(height.saturating_sub(6))
+            .max(1) as u16
+    };
+
     let v = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(mid_h),
-        Constraint::Min(4),
+        Constraint::Length(top_h),
+        Constraint::Min(1),
         Constraint::Length(1),
     ])
     .split(area);
+
+    let confirm = state.confirm.as_ref().map(|(c, _)| *c);
+    let status = state.status.as_ref().map(|(msg, _)| msg.clone());
 
     // Title line
     let up = log::unix_now() - gw.started_at;
@@ -252,14 +297,23 @@ fn ui(
     };
     f.render_widget(Paragraph::new(active_line), v[1]);
 
-    // Three middle panels
-    let h = Layout::horizontal([
-        Constraint::Length(36),
-        Constraint::Length(34),
-        Constraint::Min(24),
-    ])
-    .split(v[2]);
-    draw_catalog(f, gw, h[0]);
+    // Three middle panels. Use proportional widths so the dashboard fills the
+    // terminal instead of staying fixed to the left edge.
+    let widths = if area.width < 70 {
+        [
+            Constraint::Percentage(38),
+            Constraint::Percentage(30),
+            Constraint::Percentage(32),
+        ]
+    } else {
+        [
+            Constraint::Percentage(33),
+            Constraint::Percentage(25),
+            Constraint::Percentage(42),
+        ]
+    };
+    let h = Layout::horizontal(widths).split(v[2]);
+    draw_catalog(f, gw, h[0], &mut state.catalog_scroll);
     draw_traffic(f, gw, h[1]);
     draw_system(f, snap, h[2]);
 
@@ -286,9 +340,9 @@ fn ui(
 
     // Footer
     let mut spans = vec![Span::raw(
-        " q quit · r refresh · s stop engine · m cycle mode (s/m need a second press) ",
+        " q quit · r refresh · s stop engine · m cycle mode · ↑/↓/PgUp/PgDn scroll catalog (s/m need a second press) ",
     )];
-    if let Some((msg, _)) = status {
+    if let Some(msg) = status {
         spans.push(Span::styled(
             format!(" {} ", msg),
             Style::default()
@@ -299,7 +353,12 @@ fn ui(
     f.render_widget(Paragraph::new(Line::from(spans)), v[4]);
 }
 
-fn draw_catalog(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout::Rect) {
+fn draw_catalog(
+    f: &mut ratatui::Frame,
+    gw: &Arc<Gateway>,
+    area: ratatui::layout::Rect,
+    scroll: &mut usize,
+) {
     let active = gw.active();
     let entries: Vec<String> = {
         let st = gw.state.lock().unwrap();
@@ -325,10 +384,60 @@ fn draw_catalog(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout
             None => vec![String::from(" (catalog empty)")],
         }
     };
+
     let inner_h = area.height.saturating_sub(2) as usize;
-    let mut lines: Vec<Line> = entries
+    let inner_w = area.width.saturating_sub(2) as usize;
+    if inner_h == 0 {
+        f.render_widget(
+            Paragraph::new(Vec::<Line>::new())
+                .block(Block::bordered().title(format!(" CATALOG ({}) ", entries.len()))),
+            area,
+        );
+        return;
+    }
+
+    if entries.is_empty() {
+        f.render_widget(
+            Paragraph::new(vec![Line::from(Span::styled(
+                clip(" (catalog empty)", inner_w),
+                Style::default().fg(Color::DarkGray),
+            ))])
+            .block(Block::bordered().title(" CATALOG (0) ")),
+            area,
+        );
+        return;
+    }
+
+    let needs_more_line = entries.len() > inner_h;
+    let visible_rows = if needs_more_line {
+        inner_h.saturating_sub(1)
+    } else {
+        inner_h
+    };
+
+    if visible_rows == 0 {
+        let more = format!(" {} / {}", entries.len(), entries.len());
+        f.render_widget(
+            Paragraph::new(vec![Line::from(Span::styled(
+                clip(&more, inner_w),
+                Style::default().fg(Color::DarkGray),
+            ))])
+            .block(Block::bordered().title(format!(" CATALOG ({}) ", entries.len()))),
+            area,
+        );
+        return;
+    }
+
+    let max_scroll = entries.len().saturating_sub(visible_rows);
+    if *scroll > max_scroll {
+        *scroll = max_scroll;
+    }
+
+    let start = (*scroll).min(entries.len());
+    let end = (start + visible_rows).min(entries.len());
+
+    let mut lines: Vec<Line> = entries[start..end]
         .iter()
-        .take(inner_h.saturating_sub(1))
         .map(|l| {
             let style = if l.starts_with(" >") {
                 Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
@@ -337,15 +446,24 @@ fn draw_catalog(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            Line::from(Span::styled(l.clone(), style))
+            Line::from(Span::styled(clip(l, inner_w), style))
         })
         .collect();
-    if entries.len() > lines.len() {
+
+    if entries.len() > visible_rows {
+        let more = format!(
+            "   {}-{} / {} · {}",
+            start + 1,
+            end,
+            entries.len(),
+            if end < entries.len() { "↓ more" } else { "end" }
+        );
         lines.push(Line::from(Span::styled(
-            format!("   ... {} more", entries.len() - lines.len()),
+            clip(&more, inner_w),
             Style::default().fg(Color::DarkGray),
         )));
     }
+
     f.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(format!(" CATALOG ({}) ", entries.len()))),
         area,
@@ -355,6 +473,7 @@ fn draw_catalog(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout
 fn draw_traffic(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout::Rect) {
     let m = &gw.metrics;
     let inner_h = area.height.saturating_sub(2) as usize;
+    let inner_w = area.width.saturating_sub(2) as usize;
     let spark_rows = if inner_h > 6 { 2 } else { 0 };
     let text_rows = inner_h.saturating_sub(spark_rows + if spark_rows > 0 { 1 } else { 0 });
     let serving = *gw.serving.lock().unwrap();
@@ -363,9 +482,15 @@ fn draw_traffic(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout
     let err = m.req_err.load(Ordering::Relaxed);
     let last = m.last_target.lock().unwrap().clone();
     let mut lines = vec![
-        Line::from(format!(" in-flight   {}", serving)),
-        Line::from(format!(" queued      {}", m.queued_switch.load(Ordering::Relaxed))),
-        Line::from(format!(" total       {} (ok {} / err {})", total, ok, err)),
+        Line::from(clip(format!(" in-flight   {}", serving).as_str(), inner_w)),
+        Line::from(clip(
+            format!(" queued      {}", m.queued_switch.load(Ordering::Relaxed)).as_str(),
+            inner_w,
+        )),
+        Line::from(clip(
+            format!(" total       {} (ok {} / err {})", total, ok, err).as_str(),
+            inner_w,
+        )),
         Line::from(vec![
             Span::raw(" tokens      in "),
             Span::styled(
@@ -378,7 +503,10 @@ fn draw_traffic(f: &mut ratatui::Frame, gw: &Arc<Gateway>, area: ratatui::layout
                 Style::default().fg(Color::Green),
             ),
         ]),
-        Line::from(format!(" last model  {}", if last.is_empty() { "-" } else { &last })),
+        Line::from(clip(
+            format!(" last model  {}", if last.is_empty() { "-" } else { &last }).as_str(),
+            inner_w,
+        )),
     ];
     if lines.len() > text_rows {
         lines.truncate(text_rows);
@@ -416,6 +544,41 @@ fn pct_color(pct: f64) -> Color {
     }
 }
 
+fn temp_color(temp_c: f64) -> Color {
+    if temp_c < 60.0 {
+        Color::Green
+    } else if temp_c < 75.0 {
+        Color::Yellow
+    } else {
+        Color::Red
+    }
+}
+
+fn fit_bar_width(area_width: usize, reserve: usize, max: usize) -> usize {
+    let usable = area_width.saturating_sub(reserve);
+    if usable <= 3 {
+        usable
+    } else {
+        usable.min(max)
+    }
+}
+
+fn clip(s: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= width {
+        return s.to_string();
+    }
+    if width == 1 {
+        return chars[0].to_string();
+    }
+    let mut out: String = chars.iter().take(width - 2).collect();
+    out.push_str("..");
+    out
+}
+
 fn bar(pct: f64, width: u16) -> String {
     let w = width as usize;
     let filled = ((pct / 100.0) * w as f64).round() as usize;
@@ -432,76 +595,138 @@ fn gib(mib: u64) -> String {
 
 fn draw_system(f: &mut ratatui::Frame, snap: &Arc<Mutex<Snapshot>>, area: ratatui::layout::Rect) {
     let s = snap.lock().unwrap().clone();
+    let aw = area.width as usize;
+    let inner_h = area.height.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();
+
+    let memory_lines = if s.mem_total_mib > 0 {
+        if s.swap_total_mib > 0 {
+            2
+        } else {
+            1
+        }
+    } else {
+        1
+    };
+    let gpu_lines = if s.gpus.is_empty() { 1 } else { s.gpus.len() * 2 };
+
     if !s.cores.is_empty() {
+        let color = pct_color(s.cpu_total_pct);
+        let total_bar = fit_bar_width(aw, 13, 28);
         lines.push(Line::from(vec![
-            Span::raw(format!(" CPU  {} ", bar(s.cpu_total_pct, 10))),
-            Span::styled(format!("{:>3.0}%", s.cpu_total_pct), Style::default().fg(pct_color(s.cpu_total_pct))),
+            Span::raw(" CPU  "),
+            Span::styled(
+                bar(s.cpu_total_pct, total_bar as u16),
+                Style::default().fg(color),
+            ),
+            Span::raw(" "),
+            Span::styled(format!("{:>3.0}%", s.cpu_total_pct), Style::default().fg(color)),
         ]));
-        // Per-core bars, as many as fit (leaving room for RAM/swap/GPU lines).
-        let room = (area.height.saturating_sub(2) as usize)
-            .saturating_sub(1 /*cpu*/ + 1 /*ram*/ + 1 /*gpu header*/)
-            .saturating_sub(if s.swap_total_mib > 0 { 1 } else { 0 })
-            .saturating_sub(s.gpus.len() * 2);
-        for (i, pct) in s.cores.iter().take(room.max(1)).enumerate() {
+
+        // Per-core bars, as many as fit without pushing RAM/swap/GPU off-screen.
+        let reserve_more_line = if s.cores.len() > 1 { 1 } else { 0 };
+        let core_room = inner_h
+            .saturating_sub(1 /*cpu total*/ + memory_lines + gpu_lines + reserve_more_line);
+        let core_bar = fit_bar_width(aw, 11, 24);
+        for (i, pct) in s.cores.iter().take(core_room).enumerate() {
+            let color = pct_color(*pct);
             lines.push(Line::from(vec![
                 Span::styled(format!(" c{:02} ", i), Style::default().fg(Color::DarkGray)),
-                Span::raw(bar(*pct, 8)),
-                Span::styled(format!(" {:>3.0}%", pct), Style::default().fg(pct_color(*pct))),
+                Span::styled(bar(*pct, core_bar as u16), Style::default().fg(color)),
+                Span::raw(" "),
+                Span::styled(format!("{:>3.0}%", pct), Style::default().fg(color)),
             ]));
         }
-        if s.cores.len() > room.max(1) {
+        if s.cores.len() > core_room {
             lines.push(Line::from(Span::styled(
-                format!("      ... {} more cores", s.cores.len() - room.max(1)),
+                clip(
+                    &format!("      ... {} more cores", s.cores.len() - core_room),
+                    aw.saturating_sub(2),
+                ),
                 Style::default().fg(Color::DarkGray),
             )));
         }
     }
+
     if s.mem_total_mib > 0 {
-        let used_pct = 100.0 * (s.mem_total_mib - s.mem_avail_mib) as f64 / s.mem_total_mib as f64;
-        lines.push(Line::from(format!(
-            " RAM  {} {} (free {})",
-            bar(used_pct, 10),
-            gib(s.mem_total_mib - s.mem_avail_mib),
-            gib(s.mem_avail_mib)
-        )));
+        let used_mib = s.mem_total_mib.saturating_sub(s.mem_avail_mib);
+        let used_pct = 100.0 * used_mib as f64 / s.mem_total_mib as f64;
+        let ram_color = pct_color(used_pct);
+        let ram_bar = fit_bar_width(aw, 24, 20);
+        lines.push(Line::from(vec![
+            Span::raw(" RAM  "),
+            Span::styled(
+                bar(used_pct, ram_bar as u16),
+                Style::default().fg(ram_color),
+            ),
+            Span::raw(format!(" {} (free {})", gib(used_mib), gib(s.mem_avail_mib))),
+        ]));
         if s.swap_total_mib > 0 {
-            lines.push(Line::from(format!(
-                " swap {} {} / {}",
-                bar(100.0 * s.swap_used_mib as f64 / s.swap_total_mib as f64, 10),
-                gib(s.swap_used_mib),
-                gib(s.swap_total_mib)
-            )));
+            let swap_pct = 100.0 * s.swap_used_mib as f64 / s.swap_total_mib as f64;
+            let swap_color = pct_color(swap_pct);
+            let swap_bar = fit_bar_width(aw, 18, 22);
+            lines.push(Line::from(vec![
+                Span::raw(" swap "),
+                Span::styled(
+                    bar(swap_pct, swap_bar as u16),
+                    Style::default().fg(swap_color),
+                ),
+                Span::raw(format!(" {} / {}", gib(s.swap_used_mib), gib(s.swap_total_mib))),
+            ]));
         }
     } else {
-        lines.push(Line::from(" RAM  n/a"));
-    }
-    if s.gpus.is_empty() {
         lines.push(Line::from(Span::styled(
-            " GPU  n/a (no nvidia-smi / AMD sysfs found)",
+            " RAM  n/a",
             Style::default().fg(Color::DarkGray),
         )));
     }
+
+    if s.gpus.is_empty() {
+        lines.push(Line::from(Span::styled(
+            clip(
+                " GPU  n/a (no nvidia-smi / AMD sysfs found)",
+                aw.saturating_sub(2),
+            ),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+
     for (i, g) in s.gpus.iter().enumerate() {
+        let name_w = aw.saturating_sub(26);
+        let temp = match g.temp_c {
+            Some(t) => Span::styled(
+                format!("{:.0}C", t),
+                Style::default().fg(temp_color(t)).add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled("n/a", Style::default().fg(Color::DarkGray)),
+        };
+        let util = match g.util_pct {
+            Some(u) => Span::styled(format!("{:.0}%", u), Style::default().fg(pct_color(u))),
+            None => Span::styled("n/a", Style::default().fg(Color::DarkGray)),
+        };
+
         lines.push(Line::from(vec![
             Span::raw(format!(" GPU{} ", i)),
-            Span::styled(
-                g.name.chars().take(28).collect::<String>(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(format!(
-                " {} {}",
-                g.temp_c.map(|t| format!("{:.0}C", t)).unwrap_or_else(|| "n/a".into()),
-                g.util_pct.map(|u| format!("{:.0}%", u)).unwrap_or_else(|| "n/a".into()),
-            )),
+            Span::styled(clip(&g.name, name_w), Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+            temp,
+            Span::raw(" "),
+            util,
         ]));
+
         match (g.vram_used_mib, g.vram_total_mib) {
-            (Some(u), Some(t)) if t > 0.0 => lines.push(Line::from(format!(
-                "      VRAM {} {} / {}",
-                bar(100.0 * u / t, 10),
-                gib(u as u64),
-                gib(t as u64)
-            ))),
+            (Some(u), Some(t)) if t > 0.0 => {
+                let vram_pct = 100.0 * u / t;
+                let vram_bar = fit_bar_width(aw, 18, 22);
+                lines.push(Line::from(vec![
+                    Span::raw("      VRAM "),
+                    Span::styled(
+                        bar(vram_pct, vram_bar as u16),
+                        Style::default().fg(pct_color(vram_pct)),
+                    ),
+                    Span::raw(format!(" {} / {}", gib(u as u64), gib(t as u64))),
+                ]));
+            }
             _ => lines.push(Line::from(Span::styled(
                 "      VRAM n/a",
                 Style::default().fg(Color::DarkGray),

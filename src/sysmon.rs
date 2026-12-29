@@ -246,13 +246,9 @@ fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
     }
     prev.totals = totals;
     prev.idles = idles;
-    let total = if out.is_empty() {
-        0.0
-    } else {
-        out.iter().sum::<f64>() / out.len() as f64
-    };
-    // out[0] is the aggregate "cpu" line: report cores only.
-    let cores = if out.len() > 1 { out[1..].to_vec() } else { out[1..].to_vec() };
+    // out[0] is the aggregate "cpu" line; out[1..] are the actual cores.
+    let total = out.first().copied().unwrap_or(0.0);
+    let cores = if out.len() > 1 { out[1..].to_vec() } else { Vec::new() };
     (total, cores)
 }
 
@@ -300,7 +296,7 @@ extern "system" {
 
 /// SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION. KernelTime includes IdleTime.
 #[cfg(windows)]
-const SPPI: u32 = 0x78;
+const SPPI: u32 = 8;
 
 #[cfg(windows)]
 fn read_cpu_times() -> (Vec<i64>, Vec<i64>) {
@@ -320,7 +316,10 @@ fn read_cpu_times() -> (Vec<i64>, Vec<i64>) {
             )
         };
         if status == 0 {
-            let n = (retlen as usize / item as usize).max(1);
+            let n = retlen as usize / item as usize;
+            if n == 0 {
+                return (idle, busy);
+            }
             for i in 0..n {
                 let off = i * item as usize;
                 if off + item as usize > buf.len() {
