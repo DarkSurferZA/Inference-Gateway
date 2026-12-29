@@ -7,3 +7,5 @@ __pycache__/
 *.pyc
 config.windows.json
 tests/.tmp-adoption/
+/tests/
+TEST_PLAN.md
