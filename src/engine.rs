@@ -174,6 +174,8 @@ pub struct Gateway {
     /// so a live response/stream is never cut off by a switch.
     pub serving: Mutex<usize>,
     pub serving_cv: Condvar,
+    /// Live traffic counters for the TUI dashboard.
+    pub metrics: crate::metrics::Metrics,
 }
 
 impl Gateway {
@@ -216,6 +218,7 @@ impl Gateway {
             catalog_lock: Mutex::new(()),
             serving: Mutex::new(0),
             serving_cv: Condvar::new(),
+            metrics: crate::metrics::Metrics::new(),
         })
     }
 
@@ -1736,7 +1739,7 @@ pub fn resolve_model_live(
     // Launch it, serialized with other engine operations.
     let mut we_launched = false;
     {
-        let _guard = gw.switch_lock.lock().unwrap();
+        let _guard = lock_switch(gw);
         if probe_models(gw, kind).is_err() {
             log!(
                 "model '{}' is not known yet; launching {} to probe it",
@@ -2043,6 +2046,15 @@ impl Drop for ServingGuard<'_> {
 pub fn begin_serving(gw: &Arc<Gateway>) -> ServingGuard<'_> {
     *gw.serving.lock().unwrap() += 1;
     ServingGuard { gw }
+}
+
+/// Acquire the switch lock, counting threads that had to queue behind an
+/// ongoing switch/launch (shown on the dashboard).
+fn lock_switch<'a>(gw: &'a Arc<Gateway>) -> std::sync::MutexGuard<'a, ()> {
+    gw.metrics.queued_switch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let guard = gw.switch_lock.lock().unwrap();
+    gw.metrics.queued_switch.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    guard
 }
 
 /// Wait until every in-flight forwarded request has finished, so stopping the running
@@ -2856,7 +2868,7 @@ fn probe_alive(gw: &Gateway, kind: EngineKind) -> bool {
 
 /// Make sure the requested target (engine + profile/model) is the one loaded; switch if needed.
 pub fn ensure_target(gw: &Arc<Gateway>, target: &Target) -> Result<Upstream, GatewayError> {
-    let _guard = gw.switch_lock.lock().unwrap();
+    let _guard = lock_switch(gw);
 
     let (active, managed_alive) = {
         let mut st = gw.state.lock().unwrap();
@@ -2941,7 +2953,7 @@ pub fn ensure_target(gw: &Arc<Gateway>, target: &Target) -> Result<Upstream, Gat
 
 /// Stop the active engine (if any) and leave no engine running.
 pub fn stop_engine(gw: &Arc<Gateway>) -> Result<(), GatewayError> {
-    let _guard = gw.switch_lock.lock().unwrap();
+    let _guard = lock_switch(gw);
     drain_serving(gw);
     stop_active(gw);
     let mut st = gw.state.lock().unwrap();
@@ -2971,7 +2983,7 @@ pub fn switch_mode(gw: &Arc<Gateway>, mode: EngineMode) -> Result<(), GatewayErr
             "unsloth is disabled in the gateway config (enable engines.unsloth)",
         ));
     }
-    let _guard = gw.switch_lock.lock().unwrap();
+    let _guard = lock_switch(gw);
     let active = gw.state.lock().unwrap().active.clone();
     if let Some(a) = &active {
         if !mode.allows(a.engine) {

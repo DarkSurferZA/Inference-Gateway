@@ -263,6 +263,25 @@ pip/uv), it is launched through `cmd /C` automatically when the bare name is not
 Logs: the gateway logs to stdout/stderr; engine output goes to `<log_dir>/strata.log` /
 `unsloth.log` (truncated on each start).
 
+## Terminal dashboard (TUI)
+
+When stdout is a terminal (or with `--tui`), the gateway shows an interactive btop-style
+dashboard instead of plain log lines (`--no-tui` forces plain logging, e.g. for services):
+
+- **Header**: version, listen address, mode, uptime; the active engine/model line shows the
+  loaded live model id, how many requests are serving and how many are queued behind a switch.
+- **CATALOG**: all namespaced model ids with state (`>` active, `*` loaded, `-` idle).
+- **TRAFFIC**: in-flight, queued, totals ok/err, token in/out (counted from the engines' OpenAI
+  `usage` objects - JSON bodies and SSE `usage` chunks; engines that do not report usage show 0),
+  last model, and a req/s sparkline (2 min).
+- **SYSTEM**: total + per-core CPU utilisation, RAM/swap (free + used), per-GPU name, temp,
+  utilisation and VRAM used/total (via `nvidia-smi`, or AMD sysfs on Linux; "n/a" when neither
+  is available).
+- **LOG**: the tail of the normal log stream (warnings highlighted).
+
+Keys: `q` quit (same graceful shutdown as Ctrl+C), `r` refresh the catalog, `s` stop the active
+engine and `m` cycle engine mode - both ask for a second press to confirm.
+
 ## Building
 
 Requires Rust (stable).

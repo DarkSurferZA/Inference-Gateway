@@ -1,6 +1,13 @@
 //! Tiny timestamped logging helpers (UTC, no external time crate).
+//!
+//! Every line also goes into a small in-memory ring buffer; the TUI dashboard
+//! renders that ring instead of printing lines when it is active.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 pub fn unix_now() -> i64 {
     SystemTime::now()
@@ -31,16 +38,62 @@ pub fn timestamp() -> String {
     utc_string(unix_now())
 }
 
+/// True while the TUI owns the terminal: log lines then go only to the ring
+/// buffer (printing would corrupt the dashboard).
+static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_tui_active(on: bool) {
+    TUI_ACTIVE.store(on, Ordering::Relaxed);
+}
+
+fn log_ring() -> &'static Mutex<VecDeque<String>> {
+    static RING: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+    RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(200)))
+}
+
+/// Record one line; also print it unless the TUI owns the terminal.
+pub fn record(line: String, to_stderr: bool) {
+    {
+        let ring = log_ring();
+        let mut r = ring.lock().unwrap();
+        if r.len() >= 200 {
+            r.pop_front();
+        }
+        r.push_back(line.clone());
+    }
+    if !TUI_ACTIVE.load(Ordering::Relaxed) {
+        if to_stderr {
+            eprintln!("{}", line);
+        } else {
+            println!("{}", line);
+        }
+    }
+}
+
+/// The newest `n` recorded log lines, oldest first (for the TUI log panel).
+pub fn tail(n: usize) -> Vec<String> {
+    let ring = log_ring();
+    let r = ring.lock().unwrap();
+    let start = r.len().saturating_sub(n);
+    r.iter().skip(start).cloned().collect()
+}
+
 #[macro_export]
 macro_rules! log {
     ($($arg:tt)*) => {{
-        println!("{} {}", $crate::log::timestamp(), format_args!($($arg)*));
+        $crate::log::record(
+            format!("{} {}", $crate::log::timestamp(), format_args!($($arg)*)),
+            false,
+        );
     }};
 }
 
 #[macro_export]
 macro_rules! warnlog {
     ($($arg:tt)*) => {{
-        eprintln!("{} WARN {}", $crate::log::timestamp(), format_args!($($arg)*));
+        $crate::log::record(
+            format!("{} WARN {}", $crate::log::timestamp(), format_args!($($arg)*)),
+            true,
+        );
     }};
 }

@@ -9,10 +9,14 @@ mod config;
 mod engine;
 mod error;
 mod log;
+mod metrics;
+mod sysmon;
+mod tui;
 
 use crate::config::{Config, EngineMode};
 use crate::engine::{Catalog, EngineKind, Gateway, ModelEntry, Target, Upstream};
 use crate::error::GatewayError;
+use crossterm::tty::IsTty;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -41,6 +45,8 @@ fn usage() -> String {
          OPTIONS:\n\
          \x20 -c, --config <PATH>   Path to config JSON (default: $STRATA_GATEWAY_CONFIG or ./config.json)\n\
          \x20     --check           Validate the config and exit\n\
+         \x20     --tui             Force the interactive dashboard (default: on when stdout is a terminal)\n\
+         \x20     --no-tui          Plain line logging, never the dashboard\n\
          \x20 -h, --help            Show this help\n\
          \x20 -V, --version         Show version\n\n\
          ENDPOINTS (all but /health require a gateway API key):\n\
@@ -57,12 +63,14 @@ fn usage() -> String {
 struct Cli {
     config: Option<PathBuf>,
     check: bool,
+    tui: Option<bool>,
 }
 
 fn parse_cli(args: &[String]) -> Result<Option<Cli>, String> {
     let mut cli = Cli {
         config: None,
         check: false,
+        tui: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -76,6 +84,8 @@ fn parse_cli(args: &[String]) -> Result<Option<Cli>, String> {
                 return Ok(None);
             }
             "--check" => cli.check = true,
+            "--tui" => cli.tui = Some(true),
+            "--no-tui" => cli.tui = Some(false),
             "-c" | "--config" => {
                 i += 1;
                 let p = args
@@ -162,6 +172,8 @@ fn main() {
     // Graceful shutdown: stop the engine process we own.
     let gw_sig = gw.clone();
     if let Err(e) = ctrlc::set_handler(move || {
+        log::set_tui_active(false);
+        tui::restore_terminal();
         warnlog!("shutdown requested; stopping active engine");
         engine::shutdown(&gw_sig);
         std::process::exit(0);
@@ -186,6 +198,13 @@ fn main() {
         engine::startup_detect(&gw_detect);
     });
 
+    // Interactive dashboard: on by default when attached to a terminal
+    // (--tui forces it, --no-tui keeps plain line logging for services/pipes).
+    let tui_on = cli.tui.unwrap_or_else(|| std::io::stdout().is_tty());
+    if tui_on {
+        start_tui(gw.clone());
+    }
+
     // Explicit recv() loop instead of `for request in server.incoming_requests()`:
     // tiny_http's iterator ends *silently* on a fatal accept error (recv().ok()), which would
     // make main() return with no message. Log the reason instead.
@@ -209,6 +228,27 @@ fn main() {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+/// Start the dashboard: a 1 Hz sampler thread (system stats + req/s ring) and
+/// the ratatui render/input thread. Logging switches to the in-TUI log panel.
+fn start_tui(gw: Arc<Gateway>) {
+    let snap = Arc::new(std::sync::Mutex::new(sysmon::Snapshot::default()));
+    let gw_s = gw.clone();
+    let snap_s = snap.clone();
+    thread::spawn(move || {
+        use std::sync::atomic::Ordering;
+        let mut sampler = sysmon::Sampler::new();
+        let mut prev_total = gw_s.metrics.req_total.load(Ordering::Relaxed);
+        loop {
+            thread::sleep(std::time::Duration::from_secs(1));
+            let total = gw_s.metrics.req_total.load(Ordering::Relaxed);
+            gw_s.metrics.sample_per_sec(total.saturating_sub(prev_total));
+            prev_total = total;
+            *snap_s.lock().unwrap() = sampler.sample();
+        }
+    });
+    thread::spawn(move || tui::run(gw, snap));
+}
 
 fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -901,7 +941,9 @@ fn respond_stream_chunked(
     status: u16,
     headers: &[(String, String)],
     mut reader: impl Read,
+    usage_metrics: Option<&metrics::Metrics>,
 ) -> std::io::Result<()> {
+    let mut scanner = metrics::SseUsageScanner::new();
     let mut w = req.into_writer();
     let reason = http_reason(status);
     let mut head = format!("HTTP/1.1 {} {}\r\n", status, reason);
@@ -925,6 +967,9 @@ fn respond_stream_chunked(
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         };
+        if let Some(m) = usage_metrics {
+            scanner.feed(&buf[..n], m);
+        }
         let mut chunk = Vec::with_capacity(n + 24);
         chunk.extend_from_slice(format!("{:x}\r\n", n).as_bytes());
         chunk.extend_from_slice(&buf[..n]);
@@ -982,6 +1027,7 @@ fn forward(
         ureq_req = ureq_req.set("Authorization", &format!("Bearer {}", up.api_key));
     }
     let has_body = !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH");
+    gw.metrics.note_request(&up.target);
     let result = if has_body {
         ureq_req.send_bytes(body)
     } else {
@@ -991,6 +1037,7 @@ fn forward(
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => {
+            gw.metrics.note_result(false);
             return respond_error(
                 req,
                 &GatewayError::new(
@@ -1008,6 +1055,7 @@ fn forward(
     };
 
     let status = resp.status();
+    gw.metrics.note_result(status < 400);
     let content_type = resp.header("content-type").unwrap_or("").to_string();
     let is_sse = content_type.to_ascii_lowercase().contains("text/event-stream")
         || (wants_stream && (200..300).contains(&status));
@@ -1032,7 +1080,7 @@ fn forward(
         // tiny_http's Response::new(..., None, ...) funnels the body through a chunked
         // encoder with its own buffer, which delays SSE tokens. Write the chunked
         // response directly on the connection writer and flush after every read instead.
-        return respond_stream_chunked(req, status, &out_pairs, resp.into_reader());
+        return respond_stream_chunked(req, status, &out_pairs, resp.into_reader(), Some(&gw.metrics));
     }
 
     let mut out_headers: Vec<Header> = Vec::new();
@@ -1063,6 +1111,10 @@ fn forward(
                 ),
             ),
         );
+    }
+    // Count tokens when the engine reports them (OpenAI `usage` object).
+    if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+        metrics::note_usage(&gw.metrics, &v);
     }
     let mut response = Response::from_data(buf).with_status_code(StatusCode(status));
     for h in out_headers {

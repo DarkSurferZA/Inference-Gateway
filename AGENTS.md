@@ -13,7 +13,16 @@ Full behaviour is documented in `README.md`; the config reference is `config.exa
 ## Repository layout
 
 ```
-src/               Rust source (main.rs, engine.rs, config.rs, error.rs, log.rs)
+src/               Rust source:
+  main.rs                  HTTP server, proxying, CLI
+  engine.rs                catalog/discovery, engine lifecycle (start/switch/drain/stop)
+  config.rs                config loading/validation, env expansion
+  error.rs                 OpenAI-style JSON errors
+  log.rs                   timestamped logging + in-memory ring for the TUI log panel
+  metrics.rs               traffic counters, OpenAI usage extraction (JSON + SSE)
+  sysmon.rs                system stats for the TUI (CPU/RAM/GPU; procfs/sysfs, nvidia-smi,
+                           GlobalMemoryStatusEx, NtQuerySystemInformation)
+  tui.rs                   ratatui dashboard (auto-on for terminals; --tui/--no-tui)
 config.example.json          annotated example config, cross-platform
 config.windows.example.json  annotated example config for a Windows host
 scripts/build-windows.sh     Windows cross-build (MSVC target + sysroot)
@@ -105,4 +114,9 @@ Config notes an agent often misses:
 - Client-facing ids are `<engine>-<name>`; the legacy `<engine>/<name>` form is accepted
   on input only; bare unique names resolve; bare collisions return `400 ambiguous_model`.
 - Errors are OpenAI-style JSON: `{"error":{"message","type","code"}}`.
+- All runtime logging goes through the `log!` / `warnlog!` macros only: they feed both the line
+  output and the TUI log ring. Never `println!`/`eprintln!` at runtime — it corrupts the
+  dashboard. The TUI is active only when stdout is a TTY (or `--tui`), so piped output and the
+  test suites always get plain lines.
+- Never run blocking engine operations from the TUI render thread (`s`/`m`/`r` spawn threads).
 - `cargo build` must stay warning-free.
