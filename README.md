@@ -313,33 +313,6 @@ The script header has the download/extract commands for the `windows-msvc-sysroo
 system DLLs (KERNEL32, ntdll, api-ms-win-core-synch-l1-2-0, bcryptprimitives, WS2_32); no VC++
 redistributable or MinGW runtime DLLs are needed.
 
-## Tests
-
-The project is validated by five Python end-to-end suites (191 checks total) that run against
-Python mocks of both engines - a mock `strata` CLI/HTTP server mimicking Strata's profile list JSON,
-`/health`, strict `/v1/models`, `/unload?wait=1` rules and `/v1/chat/completions` (JSON + SSE), and a
-mock `unsloth` CLI/HTTP server (multi-model hot-load mode plus the Studio `/api/inference/unload` and
-`/models/unload` endpoints) - covering config validation, auth, the namespaced catalog, mode
-restrictions, `/v1/engine` modes/start/stop, cold start, switch ordering (unload -> terminate ->
-start), upstream key isolation, incremental SSE, model rewriting, cache persistence, adoption of
-externally started engines, external-app launch/probe lifecycles and graceful shutdown. The suites
-are part of development and are not shipped in this repository.
-
-Coverage by suite: `e2e` (109 checks) - config validation (comments, env expansion), auth
-(Bearer / x-api-key), namespaced catalog and collisions, non-dynamic mode restrictions,
-`POST /v1/engine` modes/immediate start/stop, cold start, switch ordering (unload -> terminate ->
-start), upstream key isolation (the client key never reaches an engine), incremental SSE delivery,
-lazy-load profiles, model rewriting, upstream error passthrough, cache persistence, graceful
-shutdown; `adoption` (13) - adopting an already-running Strata process, routing to it without
-spawning a second one, model-less default routing, stopping the adopted process (unload + kill by
-port PID) when switching to Unsloth; `external` (61) - the Unsloth Studio desktop-app mode
-(`engines.unsloth.external: true`): clear `engine_not_running` when closed, learning live models,
-`model` rewrites for hot loads (JSON and SSE) without restarts or unloads, unload-then-terminate
-ordering on engine switch / mode switch / `{"stop": true}` / shutdown, re-attaching after the user
-relaunches Studio, cached listing while closed; `launch` (8) - launch-on-demand for a not-yet-known
-`unsloth-...` model, kept online for inference; `probe` (8) - probe-only launches for
-`/v1/models/<id>` lookups, terminated right after the answer.
-
 For building and extending this project with an AI agent, see `AGENTS.md`.
 
 ## Notes and limitations
