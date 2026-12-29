@@ -831,6 +831,10 @@ fn handle_proxy(
     };
     let _ = entry;
 
+    // Count this request as in-flight for the whole round (response/SSE included).
+    // A later engine switch drains this to zero before stopping the engine, so a live
+    // response is never cut off; concurrent switch requests queue behind it.
+    let _serving = engine::begin_serving(gw);
     forward(
         gw,
         req,

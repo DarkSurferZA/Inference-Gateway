@@ -216,10 +216,11 @@ request, or look one up via `/v1/models/<id>`.
 
 Switches are serialized: concurrent requests wait for the current switch to finish, then the
 requested target is re-checked in case it is already loaded. Concurrent requests for the same
-target coalesce into one running engine. Note that a switch does **not** wait for a previous
-request's response to finish: a request for a different engine immediately unloads and stops the
-current one, so an in-flight round on the old engine is cut off (its client gets a connection
-error / 502).
+target coalesce into one running engine. A switch also **never cuts off a live response**: before
+stopping the running engine the gateway drains in-flight requests (responses and SSE streams
+included) and the switching request queues behind them, bounded by
+`catalog.switch_drain_timeout_seconds` (default 120 s; 0 restores immediate switching).
+A model hot-switch on the same external engine stops nothing, so it never drains.
 
 **Startup detection**: in the background right after binding its port, the gateway probes every
 enabled engine's `/v1/models` and adopts what is running (Strata profile identified from the learned
@@ -338,7 +339,8 @@ For building and extending this project with an AI agent, see `AGENTS.md`.
   Unsloth; `stop_command` stops the desktop app process.
 - There is one active engine at a time: a request that switches engines terminates the previous engine
   (unloading it first: Strata via `/unload?wait=1`, external Unsloth Studio via `/api/inference/unload`
-  then `stop_command`), so an in-flight stream on the old engine is cut off by a switch. Switching back
+  then `stop_command`); in-flight requests are drained first (`catalog.switch_drain_timeout_seconds`,
+  default 120s), so a live stream is not cut off by a switch. Switching back
   to Unsloth re-launches it via `start_command` (or attaches if you opened it yourself).
 - The Windows executable is cross-compiled on Linux (see `scripts/build-windows.sh`) and has been
   run on a real Windows 11 host: `taskkill`, `netstat` PID lookup, `cmd /C` shim launch and the

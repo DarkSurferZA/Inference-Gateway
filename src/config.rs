@@ -43,6 +43,9 @@ fn default_log_dir() -> String {
 fn default_stop_timeout() -> u64 {
     15
 }
+fn default_drain_timeout() -> u64 {
+    120
+}
 fn default_ready_poll_ms() -> u64 {
     1000
 }
@@ -147,6 +150,11 @@ pub struct CatalogConfig {
     pub log_dir: String,
     #[serde(default = "default_stop_timeout")]
     pub stop_timeout_seconds: u64,
+    /// Before switching away from a running engine, wait up to this many seconds for in-flight
+    /// requests to finish so a switch never cuts off a live response/stream. 0 = switch
+    /// immediately (old behavior: in-flight streams are cut off).
+    #[serde(default = "default_drain_timeout")]
+    pub switch_drain_timeout_seconds: u64,
     #[serde(default = "default_ready_poll_ms")]
     pub ready_poll_ms: u64,
     /// Read timeout (seconds) for probing an engine's model list (`/v1/models`). The first call
@@ -163,6 +171,7 @@ impl Default for CatalogConfig {
             cache_file: default_cache_file(),
             log_dir: default_log_dir(),
             stop_timeout_seconds: default_stop_timeout(),
+            switch_drain_timeout_seconds: default_drain_timeout(),
             ready_poll_ms: default_ready_poll_ms(),
             probe_timeout_seconds: default_probe_timeout(),
         }

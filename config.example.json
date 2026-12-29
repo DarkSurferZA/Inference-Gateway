@@ -39,6 +39,10 @@
     "log_dir": "logs",
     // How long to wait for a terminated engine to exit before SIGKILL / taskkill /F.
     "stop_timeout_seconds": 15,
+    // Before switching away from a running engine, wait up to this long for in-flight requests
+    // to finish, so a live response/stream is never cut off; the switching request queues
+    // behind it. 0 = switch immediately (old behavior).
+    "switch_drain_timeout_seconds": 120,
     // Poll interval while waiting for a freshly started engine to become ready.
     "ready_poll_ms": 1000,
     // Read timeout for probing an engine's /v1/models (liveness + discovery). The first call after a

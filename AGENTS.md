@@ -92,8 +92,11 @@ Config notes an agent often misses:
 ## Modifying code — key invariants
 
 - Engine switching is serialized by a switch lock; `shutdown()` must not take it. Concurrent
-  requests queue behind the current switch and re-check the target afterwards; a switch does NOT
-  wait for in-flight responses on the old engine (their streams are cut off).
+  requests queue behind the current switch and re-check the target afterwards. Before stopping a
+  running engine, `drain_serving` waits for in-flight forwarded requests to finish
+  (`catalog.switch_drain_timeout_seconds`, default 120s; 0 = switch immediately), so a live
+  response/SSE stream is never cut off by a switch. The serving guard is registered in
+  `handle_proxy` around `forward()`, never inside `ensure_target` (self-deadlock).
 - On Windows Strata runs in its own visible console window via `cmd /C start /WAIT "" <argv>` (the
   wrapper cmd is the tracked child; output shows in Strata's window, not strata.log). Everything
   else spawns with `CREATE_NO_WINDOW`.

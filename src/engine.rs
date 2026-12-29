@@ -21,7 +21,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -169,6 +169,11 @@ pub struct Gateway {
     pub state: Mutex<State>,
     pub switch_lock: Mutex<()>,
     pub catalog_lock: Mutex<()>,
+    /// Requests currently being forwarded/streamed to an engine. A switch drains this to 0
+    /// (up to `catalog.switch_drain_timeout_seconds`) before stopping the running engine,
+    /// so a live response/stream is never cut off by a switch.
+    pub serving: Mutex<usize>,
+    pub serving_cv: Condvar,
 }
 
 impl Gateway {
@@ -209,6 +214,8 @@ impl Gateway {
             }),
             switch_lock: Mutex::new(()),
             catalog_lock: Mutex::new(()),
+            serving: Mutex::new(0),
+            serving_cv: Condvar::new(),
         })
     }
 
@@ -2016,6 +2023,74 @@ pub fn unload_strata(gw: &Gateway) {
     }
 }
 
+/// RAII marker: a request is actively being forwarded/streamed to the engine.
+/// Created right before `forward()` and dropped when the response (including a full
+/// SSE stream) has been written to the client.
+pub struct ServingGuard<'a> {
+    gw: &'a Arc<Gateway>,
+}
+
+impl Drop for ServingGuard<'_> {
+    fn drop(&mut self) {
+        let mut n = self.gw.serving.lock().unwrap();
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.gw.serving_cv.notify_all();
+        }
+    }
+}
+
+pub fn begin_serving(gw: &Arc<Gateway>) -> ServingGuard<'_> {
+    *gw.serving.lock().unwrap() += 1;
+    ServingGuard { gw }
+}
+
+/// Wait until every in-flight forwarded request has finished, so stopping the running
+/// engine never cuts off a live response or SSE stream. Returns false if the drain
+/// timeout elapsed and the switch proceeds anyway (logged). Caller holds `switch_lock`;
+/// new requests cannot start forwarding while it is held, so the count only decreases.
+pub fn drain_serving(gw: &Arc<Gateway>) -> bool {
+    let timeout = Duration::from_secs(gw.cfg.catalog.switch_drain_timeout_seconds);
+    if timeout.is_zero() {
+        return true;
+    }
+    let mut n = gw.serving.lock().unwrap();
+    if *n == 0 {
+        return true;
+    }
+    log!(
+        "switch: waiting for {} in-flight request(s) to finish before stopping the engine (max {}s)",
+        *n,
+        timeout.as_secs()
+    );
+    let deadline = Instant::now() + timeout;
+    loop {
+        if *n == 0 {
+            log!("switch: in-flight requests finished");
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            warnlog!(
+                "switch: drain timed out after {}s with {} request(s) still in flight; switching anyway",
+                timeout.as_secs(),
+                *n
+            );
+            return false;
+        }
+        let (guard, wait) = gw.serving_cv.wait_timeout(n, remaining).unwrap();
+        n = guard;
+        if wait.timed_out() && *n > 0 {
+            warnlog!(
+                "switch: drain timed out after {}s with {} request(s) still in flight; switching anyway",
+                timeout.as_secs(),
+                *n
+            );
+            return false;
+        }
+    }
+}
+
 /// Stop whichever engine is currently active. Caller must hold `switch_lock`.
 fn stop_active(gw: &Arc<Gateway>) {
     let (active, child) = {
@@ -2842,6 +2917,9 @@ pub fn ensure_target(gw: &Arc<Gateway>, target: &Target) -> Result<Upstream, Gat
                 target.engine.as_str(),
                 target.target
             );
+            // Never cut off live responses: wait for in-flight requests to finish first
+            // (bounded by catalog.switch_drain_timeout_seconds).
+            drain_serving(gw);
             stop_active(gw);
         }
     } else {
@@ -2864,6 +2942,7 @@ pub fn ensure_target(gw: &Arc<Gateway>, target: &Target) -> Result<Upstream, Gat
 /// Stop the active engine (if any) and leave no engine running.
 pub fn stop_engine(gw: &Arc<Gateway>) -> Result<(), GatewayError> {
     let _guard = gw.switch_lock.lock().unwrap();
+    drain_serving(gw);
     stop_active(gw);
     let mut st = gw.state.lock().unwrap();
     st.active = None;
@@ -2897,6 +2976,7 @@ pub fn switch_mode(gw: &Arc<Gateway>, mode: EngineMode) -> Result<(), GatewayErr
     if let Some(a) = &active {
         if !mode.allows(a.engine) {
             log!("engine mode -> {}; stopping {}", mode.as_str(), a.engine.as_str());
+            drain_serving(gw);
             stop_active(gw);
         }
     }
