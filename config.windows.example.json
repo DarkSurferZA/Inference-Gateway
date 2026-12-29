@@ -1,0 +1,97 @@
+{
+  // inference-gateway configuration for a Windows host with Strata + Unsloth Studio Desktop.
+  // Copy to config.json, put YOUR keys in (or in the environment), and adjust paths/ports.
+  // Plain JSON + // and # comments, no trailing commas. ${VAR} / ${VAR:-default} expand from env.
+  //
+  // Model ids in /v1/models are <engine>-<name>:
+  //   strata-<profile>      e.g. strata-my-profile  (a Strata profile; switches profile)
+  //   strata-<model-name>   a model name / alias of a profile (from its run config / live /v1/models)
+  //   unsloth-<model-id>    raw id Unsloth Studio serves, e.g. unsloth-org/model (may contain '/')
+
+  "server": {
+    // 0.0.0.0 serves the LAN too (then open TCP 8080 in Windows Firewall for inbound);
+    // use 127.0.0.1 to stay local-only.
+    "host": "0.0.0.0",
+    "port": 8080,
+    // Generate your own gateway client key; CLIENTS present it, engines never see it.
+    "api_keys": ["gw-change-me-please"],
+    "engine": "dynamic",
+    "max_body_bytes": 67108864,
+    // First load of a large model can take minutes; the chat request itself may wait for it.
+    "request_timeout_seconds": 1800,
+    "connect_timeout_seconds": 5,
+    "log_requests": true,
+    "fallback_to_active_engine": false
+  },
+
+  "catalog": {
+    // Profiles are re-listed and engines re-probed at most this often; ?refresh=1 forces it,
+    // and an unknown model in a chat request also forces a refresh.
+    "ttl_seconds": 30,
+    // Relative paths resolve against the folder containing this config file.
+    "cache_file": "gateway-cache.json",
+    "log_dir": "logs",
+    "stop_timeout_seconds": 20,
+    "ready_poll_ms": 1000,
+    // Read timeout for probing an engine's /v1/models. Unsloth Studio's first /v1/models after a
+    // cold start can take ~5s (index scan); 30s is a safe margin. A stopped engine fails fast anyway.
+    "probe_timeout_seconds": 30
+  },
+
+  "engines": {
+    // ------------------------------------------------------------------ Strata
+    // Profiles are discovered dynamically with `strata profile list --output json`.
+    // New / renamed / removed profiles appear in /v1/models without restarting the gateway.
+    "strata": {
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8095",
+      // Pick a port that does not collide with another local server; the base_url above must match.
+      // Upstream key the GATEWAY sends to Strata. When the gateway starts `strata serve` it also
+      // passes this as STRATA_API_KEY, so the server expects the same key.
+      // Set $env:STRATA_API_KEY to override; set it in your shell too if you launch Strata manually.
+      "api_key": "${STRATA_API_KEY:-strata-local-key}",
+      "profiles_command": ["strata", "profile", "list", "--output", "json"],
+      // {profile} is replaced with the profile id.
+      "start_command": ["strata", "serve", "--profile", "{profile}", "--port", "8095"],
+      // No default_profile: model-less requests use the first profile listed by Strata.
+      "unload_path": "/unload?wait=1",
+      "unload_timeout_seconds": 330,
+      "models_path": "/v1/models",
+      "ready_path": "/health",
+      "ready_timeout_seconds": 1800,
+      "require_loaded": true,
+      "rewrite_model": true
+    },
+
+    // ----------------------------------------------------------- Unsloth Studio
+    // Desktop app on 127.0.0.1:8888. The gateway ATTACHES when it is already running and hot-switches
+    // models by rewriting `model` in the request (no restart). When it is NOT running, the gateway
+    // LAUNCHES it via start_command below and waits for the server; it then stays online until you
+    // switch to another engine or quit the gateway. Unsloth Studio must have "Switch model by request"
+    // enabled (Settings -> API & Deploy) and the token must allow model switching.
+    // Leaving Unsloth (switching to Strata / another mode, {"stop":true}, gateway shutdown):
+    //   1) POST /api/inference/unload {"model_path": "<resident raw id>"} and wait for the response
+    //   2) taskkill /IM unsloth-studio.exe /T /F
+    //   3) if the port is still listening, kill the PID found on :8888 (fallback)
+    // (Unsloth Studio has no HTTP API to stop/start only its serving server while keeping the app
+    // open, so the desktop app process is terminated after the model is unloaded.)
+    "unsloth": {
+      "enabled": true,
+      "external": true,
+      "base_url": "http://127.0.0.1:8888",
+      // Create an API token in Unsloth Studio (Settings -> API & Deploy) and put it here or in
+      // $env:UNSLOTH_API_KEY. Never commit a real token.
+      "api_key": "${UNSLOTH_API_KEY:-sk-unsloth-change-me}",
+      // Launched by the gateway when Unsloth is not already reachable. ${LOCALAPPDATA} expands from
+      // the environment; the path contains spaces, which is fine as a single argument.
+      "start_command": ["${LOCALAPPDATA}\\Unsloth Studio (Desktop)\\unsloth-studio.exe"],
+      "unload_path": "/api/inference/unload",
+      "unload_body": {"model_path": "{model}"},
+      "unload_timeout_seconds": 330,
+      "stop_command": ["taskkill", "/IM", "unsloth-studio.exe", "/T", "/F"],
+      "models": [],
+      "models_path": "/v1/models",
+      "rewrite_model": true
+    }
+  }
+}

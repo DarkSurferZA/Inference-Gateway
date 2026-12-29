@@ -19,7 +19,7 @@ processes it starts: unload -> terminate -> start.
 
 ```sh
 # 1. copy and edit the config (plain JSON with // and # comments, no trailing commas)
-cp config.example.json config.json
+cp config.example.json config.json          # generic; config.windows.example.json for a Windows host
 
 # 2. check it
 ./inference-gateway --check --config config.json
@@ -28,10 +28,15 @@ cp config.example.json config.json
 ./inference-gateway --config config.json
 ```
 
-Prebuilt binaries live in `dist/`:
+Prebuilt binaries live in `dist/` (built locally, not committed to git):
 
 - `dist/inference-gateway-linux-x86_64` - static Linux executable (musl, no runtime dependencies)
-- `dist/inference-gateway-windows-x86_64.exe` - Windows executable
+- `dist/inference-gateway-windows-x86_64.exe` - Windows executable (static CRT, no redistributables)
+
+On Windows, copy `inference-gateway-windows-x86_64.exe` and a config (start from
+`config.windows.example.json`, renamed to `config.json`) into one folder and run
+`.\inference-gateway-windows-x86_64.exe`. Set your upstream keys in the environment
+(`STRATA_API_KEY`, `UNSLOTH_API_KEY`) or directly in the config - do not commit real keys.
 
 Try it:
 
@@ -143,6 +148,8 @@ into the forwarded JSON. `server.fallback_to_active_engine` prefers the active e
    instance), it finds the PID listening on the Strata port (`ss`/`lsof` on Linux, `netstat -ano` on
    Windows) and stops it.
 3. Start `engines.strata.start_command` with `{profile}` substituted; stdout/stderr go to `<log_dir>/strata.log`.
+   On Windows Strata is started in a **visible console window** so you can watch its status output
+   (model loading, VRAM usage, readiness); all other engine spawns stay hidden.
 4. Wait for readiness: `GET <base_url><ready_path>` (default `/health`) until `"loaded": true`. If
    Strata reports `"loaded": false` but `/v1/models` already lists a model (lazy/idle-unloaded
    profile), it counts as ready when `require_loaded` is true. The child exiting early or the timeout
@@ -287,6 +294,8 @@ profile list JSON, `/health`, strict `/v1/models`, `/unload?wait=1` rules and `/
 python3 tests/e2e_test.py        target/release/inference-gateway   # 109 checks
 python3 tests/adoption_test.py   target/release/inference-gateway   # 13 checks
 python3 tests/external_test.py   target/release/inference-gateway   # 61 checks
+python3 tests/launch_test.py     target/release/inference-gateway   #  8 checks
+python3 tests/probe_test.py      target/release/inference-gateway   #  8 checks
 ```
 
 `e2e_test.py` covers: config validation (comments, env expansion), auth (Bearer / x-api-key),
@@ -306,17 +315,26 @@ on mode switches, `POST /v1/engine {"stop": true}` and gateway shutdown (verifyi
 termination, `stop_command` runs, the port closes and the process exits), re-attaching after the user
 relaunches Studio, and listing cached models while the app is closed.
 
+`launch_test.py` (8 checks) covers launch-on-demand: an inference request for a not-yet-known
+`unsloth-...` model boots the app, refreshes the catalog and keeps it online for inference.
+`probe_test.py` (8 checks) covers probe-only launches: a `/v1/models/<id>` lookup for an unknown
+model boots the app to probe, then terminates it again right after the answer.
+
+For building, extending and testing this project with an AI agent, see `AGENTS.md`.
+
 ## Notes and limitations
 
 - **Basalt** is a placeholder in v1: its config block is commented out and mode `basalt` is only
   accepted when `engines.basalt.enabled` is true.
-- **Not yet verified against real engines** in this environment: both engines were exercised only
-  through mocks modelled on their documented/implemented API. If a real engine differs (e.g. Unsloth's
-  key handling while starting, or Strata's `/health` shape), check `<log_dir>/*.log`, then adjust
-  `start_command`, `models_path` / `ready_path`, or the keys in `config.json`.
+- **On-host verification**: the gateway has been validated against real engines on a Windows 11 host
+  (Strata 0.2.44 + Unsloth Studio Desktop) per `TEST_PLAN.md` Phases 0-2: cold start, profile switch,
+  alias routing, SSE, upstream key isolation, adoption of a manually started engine, crash recovery
+  and graceful shutdown all pass. Launch Strata with a free port (example uses `--port 8095`); if a
+  real engine differs from the mocks (e.g. key handling, `/health` shape), check `<log_dir>/*.log`,
+  then adjust `start_command`, `models_path` / `ready_path`, or the keys in `config.json`.
 - Unsloth Studio desktop app: create an API token in **Settings -> API & Deploy** and put it in
   `engines.unsloth.api_key` (or `${UNSLOTH_API_KEY}`); configure `"external": true` and set
-  `start_command` to the desktop exe (see `config.windows.json`) so the gateway can launch it when it
+  `start_command` to the desktop exe (see `config.windows.example.json`) so the gateway can launch it when it
   is closed. Enable **Switch model by request** in Unsloth Studio if you want the gateway to be able
   to change models by name, and allow model switching on the token. The CLI `unsloth run` prints a
   generated key at startup; if that key changes per run, managed mode needs the app's stable token
@@ -328,9 +346,9 @@ relaunches Studio, and listing cached models while the app is closed.
   (unloading it first: Strata via `/unload?wait=1`, external Unsloth Studio via `/api/inference/unload`
   then `stop_command`), so an in-flight stream on the old engine is cut off by a switch. Switching back
   to Unsloth re-launches it via `start_command` (or attaches if you opened it yourself).
-- The Windows executable was cross-compiled on Linux and inspected with `file`/`objdump`; it has not
-  been executed on Windows here (`taskkill`, `netstat` PID lookup and `cmd /C` shim launch are
-  best-effort paths exercised only by reading, not on a real Windows host).
+- The Windows executable is cross-compiled on Linux (see `scripts/build-windows.sh`) and has been
+  run on a real Windows 11 host: `taskkill`, `netstat` PID lookup, `cmd /C` shim launch and the
+  desktop-app stop sequence were all exercised there.
 - The catalog caches for `catalog.ttl_seconds` (default 30s); newly created Strata profiles show up on
   the next refresh (`GET /v1/models?refresh=1` to force).
 - `https://` engine URLs are rejected at config load (no TLS in the binary).

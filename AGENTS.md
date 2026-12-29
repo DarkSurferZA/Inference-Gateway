@@ -1,0 +1,101 @@
+# AGENTS.md — instructions for AI agents
+
+This file tells an AI agent how to build, configure, test and extend this repository.
+
+## What this project is
+
+`inference-gateway` is a single static Rust binary exposing one OpenAI-compatible HTTP API
+in front of local inference engines (Strata, Unsloth Studio, generic engines) and
+hot-swapping between them on demand. Model ids are namespaced `<engine>-<name>`.
+Full behaviour is documented in `README.md`; the config reference is `config.example.json`
+(generic) and `config.windows.example.json` (Windows host with Strata + Unsloth Studio).
+
+## Repository layout
+
+```
+src/               Rust source (main.rs, engine.rs, config.rs, error.rs, log.rs)
+config.example.json          annotated example config, cross-platform
+config.windows.example.json  annotated example config for a Windows host
+tests/             Python end-to-end suites + mocks (tests/mocks/) — no real engines needed
+scripts/build-windows.sh     Windows cross-build (MSVC target + sysroot)
+dist/                        built binaries (gitignored, not committed)
+TEST_PLAN.md                 manual on-host test plan (Windows host verification)
+```
+
+## Build
+
+Requires Rust stable (`rustup` recommended).
+
+```sh
+cargo build --release                                   # host build
+cargo build --release --target x86_64-unknown-linux-musl   # static Linux binary
+scripts/build-windows.sh [sysroot]                      # Windows exe (see script header)
+```
+
+Do **not** use the MinGW `x86_64-pc-windows-gnu` toolchain: its binaries crash at startup
+(`0xC0000005` in std TLS init) on recent Windows 11. Use `x86_64-pc-windows-msvc` with
+`rust-lld`, static CRT (`-C target-feature=+crt-static`) and a `windows-msvc-sysroot`
+import-library directory — that is what `scripts/build-windows.sh` does.
+
+## Test
+
+All test suites run against Python mocks in `tests/mocks/`; a real Strata/Unsloth install
+is not needed. Use the freshly built binary:
+
+```sh
+python3 tests/e2e_test.py      target/release/inference-gateway   # 109 checks
+python3 tests/adoption_test.py target/release/inference-gateway   # 13 checks
+python3 tests/external_test.py target/release/inference-gateway   # 61 checks
+python3 tests/launch_test.py   target/release/inference-gateway   # 8 checks
+python3 tests/probe_test.py    target/release/inference-gateway   # 8 checks
+```
+
+All suites must pass before committing. If you change engine-lifecycle behaviour, extend
+the matching suite rather than testing by hand only.
+
+## Run
+
+```sh
+cp config.example.json config.json     # then edit: ports, api_keys, engine commands
+./target/release/inference-gateway --check --config config.json   # validate config only
+./target/release/inference-gateway --config config.json
+curl http://127.0.0.1:8080/health
+```
+
+Config notes an agent often misses:
+
+- Plain JSON with `//` and `#` comments allowed; no trailing commas.
+- `${VAR}` / `${VAR:-default}` inside any string expands from the environment —
+  this is how upstream API keys are meant to be supplied.
+- Upstream engine URLs must be `http://` (the binary has no TLS; engines are local).
+- Relative paths (`cache_file`, `log_dir`) resolve against the config file's directory.
+- The config path defaults to `./config.json`, overridable via `--config` or
+  `STRATA_GATEWAY_CONFIG`.
+
+## Secrets — rules for agents
+
+- **Never commit a real API key, token or password.** This repo is pushed to public
+  remotes. Example configs may only contain obvious placeholders
+  (`gw-change-me-please`, `strata-local-key`, `sk-unsloth-change-me`).
+- Real keys live in the gitignored `config.json` / `config.windows.json` on the deployment
+  host, or in the environment (`STRATA_API_KEY`, `UNSLOTH_API_KEY`).
+- Gitignored (and therefore safe to contain keys): `config.json`, `config.windows.json`,
+  `gateway-cache.json`, `logs/`, `dist/`, `target/`, `tests/.tmp-*`.
+- Test suites use fake keys (`strata-test-key-*`) — that is fine and intentional.
+- Before pushing, verify:
+  `git grep -nE 'sk-[a-z]+-[A-Za-z0-9]{16,}' $(git rev-list --all) --`
+  must print only placeholder/test keys.
+- The gateway forwards only `engines.<engine>.api_key` upstream — a client's gateway key
+  never reaches an engine. Keep that isolation intact when modifying proxying code.
+
+## Modifying code — key invariants
+
+- Engine switching is serialized by a switch lock; `shutdown()` must not take it.
+- Strata is launched in a **visible console window** on Windows (`spawn_logged(..., true)`);
+  all other spawns stay hidden (`false`).
+- The model catalog is refreshed synchronously before the accept loop starts, so the
+  first `/v1/models` is already populated.
+- Client-facing ids are `<engine>-<name>`; the legacy `<engine>/<name>` form is accepted
+  on input only; bare unique names resolve; bare collisions return `400 ambiguous_model`.
+- Errors are OpenAI-style JSON: `{"error":{"message","type","code"}}`.
+- `cargo build` must stay warning-free.
