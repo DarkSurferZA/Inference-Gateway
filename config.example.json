@@ -1,0 +1,143 @@
+{
+  // strata-gateway configuration.
+  // Plain JSON with `//` and `#` line comments (outside strings). No trailing commas.
+  // Any string value may reference environment variables: "${VAR}" or "${VAR:-default}".
+  //
+  // Model ids exposed by the gateway are always namespaced per engine:
+  //   strata-<profile>        e.g. strata-qwen4-35b   (a Strata profile; switches profile)
+  //   strata-<model-name>     e.g. strata-qwen4-35b-a3b (model name / alias mapped to its profile)
+  //   unsloth-<model-id>      e.g. unsloth-qwen4-35b  (the id Unsloth Studio serves)
+  // A bare name that exists on exactly one engine also works; a bare name that
+  // exists on several engines is rejected with 400 ambiguous_model.
+
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    // Keys CLIENTS must present to the gateway: Authorization: Bearer <key> or x-api-key: <key>.
+    // These are never sent to the engines.
+    "api_keys": ["gw-change-me-please"],
+    // "api_key": "gw-change-me-please",   // convenience alternative to api_keys
+    // Initial engine mode: "dynamic" (all enabled engines, default), "strata", "unsloth" or "basalt".
+    // In a non-dynamic mode /v1/models lists only that engine's models and other engines' models return 404.
+    // Change at runtime with POST /v1/engine.
+    "engine": "dynamic",
+    "max_body_bytes": 67108864,
+    "request_timeout_seconds": 900,
+    "connect_timeout_seconds": 5,
+    // When true, requests whose JSON body has no "model" go to the active engine instead of the default target.
+    "fallback_to_active_engine": false
+  },
+
+  "catalog": {
+    // How long /v1/models results (profile list + live probes) are cached, seconds. 0 = always refresh.
+    // GET /v1/models?refresh=1 forces a refresh regardless.
+    "ttl_seconds": 30,
+    // Persisted discovery cache (profiles, learned model-name -> profile map, unsloth models).
+    // Relative paths resolve against the directory containing this config file.
+    "cache_file": "gateway-cache.json",
+    // Engine stdout/stderr logs (<engine>.log) go here. Relative to the config file directory.
+    "log_dir": "logs",
+    // How long to wait for a terminated engine to exit before SIGKILL / taskkill /F.
+    "stop_timeout_seconds": 15,
+    // Poll interval while waiting for a freshly started engine to become ready.
+    "ready_poll_ms": 1000,
+    // Read timeout for probing an engine's /v1/models (liveness + discovery). The first call after a
+    // cold start can take several seconds (index scan); a stopped engine still fails fast on connect.
+    "probe_timeout_seconds": 30
+  },
+
+  "engines": {
+    // ------------------------------------------------------------------ Strata
+    // Strata listens on its own port. Profiles come from `strata profile list --output json`.
+    "strata": {
+      "enabled": true,
+      "base_url": "http://127.0.0.1:8095",
+      // Key the GATEWAY uses with Strata (must match the profile's / server's key). Not the client key.
+      "api_key": "${STRATA_API_KEY:-strata-local-key}",
+      "profiles_command": ["strata", "profile", "list", "--output", "json"],
+      // Started when a profile is requested: `{profile}` is replaced with the profile name.
+      // Leave [] to only attach to an already running Strata (the gateway then finds the PID by port).
+      "start_command": ["strata", "serve", "--profile", "{profile}"],
+      // Static profile list; when non-empty profiles_command is not run.
+      // "profiles": ["qwen4-35b", "qwen35moe"],
+      // Profile used for model-less requests / engine switches. Defaults to the first listed profile.
+      // "default_profile": "qwen4-35b",
+      // Called before terminating Strata. POST with a JSON body and Strata's key.
+      "unload_path": "/unload?wait=1",
+      "unload_timeout_seconds": 330,
+      "models_path": "/v1/models",
+      // Readiness: GET ready_path and wait for "loaded": true (or a non-empty /v1/models for lazy profiles).
+      "ready_path": "/health",
+      "ready_timeout_seconds": 900,
+      "require_loaded": true,
+      // Rewrite "model" in forwarded JSON bodies to the loaded Strata model name (or keep the requested alias).
+      "rewrite_model": true
+    },
+
+    // ----------------------------------------------------------- Unsloth Studio
+    // Two ways to drive Unsloth:
+    //  A) Desktop app ("external": true): the gateway ATTACHES when the app is already running and
+    //     switches models by rewriting `model` in requests (Unsloth's "Switch model by request"
+    //     hot-loads the model, no restart). When the app is NOT running, the gateway LAUNCHES it via
+    //     `start_command` and waits for the server; it then stays online until you switch to another
+    //     engine or quit the gateway. When LEAVING Unsloth
+    //     (switching to Strata / another mode, {"stop":true}, gateway shutdown) the gateway first
+    //     unloads the resident model via the Studio API (`unload_path`/`unload_body`), then runs
+    //     `stop_command`, then kills any process still listening on the engine port.
+    //  B) Managed CLI ("external": false, commented alternative at the bottom): the gateway spawns
+    //     `unsloth run --model ...` and RESTARTS the process to switch models (no unload API).
+    "unsloth": {
+      "enabled": true,
+      "external": true,
+      "base_url": "http://127.0.0.1:8888",
+      // Unsloth Studio's API token (Settings -> API & Deploy). Not the client key.
+      "api_key": "${UNSLOTH_API_KEY:-sk-unsloth-change-me}",
+      // Desktop app to launch when Unsloth is not already reachable. ${LOCALAPPDATA} expands from the
+      // environment; a path with spaces is fine as one argument. Set [] to require the user to start
+      // it manually (then a request while it is closed returns 502 engine_not_running).
+      "start_command": ["${LOCALAPPDATA}\\Unsloth Studio (Desktop)\\unsloth-studio.exe"],
+      // Called (POST JSON, engine key in Authorization: Bearer) before terminating the external
+      // process, and awaited so the model is fully unloaded before the app is stopped.
+      "unload_path": "/api/inference/unload",
+      // `{model}` in string values is replaced with the resident raw model id.
+      "unload_body": {"model_path": "{model}"},
+      "unload_timeout_seconds": 330,
+      // Stop the external engine process after unloading. Windows Unsloth Studio desktop app:
+      "stop_command": ["taskkill", "/IM", "unsloth-studio.exe", "/T", "/F"],
+      // (Linux/macOS equivalent for an AppImage/binary named unsloth-studio: ["pkill", "-f", "unsloth-studio"])
+      // Managed mode alternative (set "external": false and use one of these; models are restarted, not hot-loaded):
+      // "start_command": ["unsloth", "run", "--model", "{model}", "-H", "127.0.0.1", "-p", "8888", "--disable-tools"],
+      // "start_command": ["unsloth", "studio", "-p", "8888"],   // studio UI instead of `run`
+      // Optional command run before the process is terminated. `{model}` is substituted.
+      // "stop_command": ["unsloth", "stop"],
+      // Statically known model ids (optional; live /v1/models results are merged in automatically).
+      "models": [],
+      // Optional discovery command used while Unsloth is stopped (JSON list or plain lines).
+      // "models_command": ["unsloth", "models", "--json"],
+      // Model started for model-less requests / engine switches. Defaults to the first known model.
+      // "default_model": "Qwen/Qwen3-8B-GGUF",
+      "models_path": "/v1/models",
+      // Readiness probe path (defaults to models_path) and whether the requested model must be listed there.
+      // "ready_path": "/v1/models",
+      "ready_timeout_seconds": 900,
+      "ready_require_model": true,
+      "rewrite_model": true
+    }
+
+    // ------------------------------------------------------------------ Basalt
+    // Basalt is a placeholder in v1 and is not integrated. To enable it later, uncomment
+    // this block (engine mode "basalt" only works when engines.basalt.enabled is true):
+    //
+    // ,"basalt": {
+    //   "enabled": true,
+    //   "base_url": "http://127.0.0.1:8090",
+    //   "api_key": "",
+    //   "start_command": ["basalt", "serve", "--model", "{model}"],
+    //   "models": [],
+    //   "default_model": "",
+    //   "models_path": "/v1/models",
+    //   "ready_timeout_seconds": 600,
+    //   "rewrite_model": true
+    // }
+  }
+}

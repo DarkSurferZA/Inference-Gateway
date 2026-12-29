@@ -1,0 +1,29 @@
+[package]
+name = "strata-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "OpenAI-compatible gateway that hot-swaps between Strata profiles, Unsloth Studio and other local inference engines"
+license = "MIT"
+
+[[bin]]
+name = "strata-gateway"
+path = "src/main.rs"
+
+[dependencies]
+tiny_http = "0.12"
+ureq = { version = "2.10", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+# NOTE: do not set panic = "abort" here. A panic in a background thread (engine
+# detection, a request handler) must not take the whole gateway down, and the
+# default unwind behaviour prints the panic instead of dying silently.
+strip = true

@@ -1,0 +1,9 @@
+/target/
+/dist/
+/tests/.tmp-e2e/
+/logs/
+/gateway-cache.json
+__pycache__/
+*.pyc
+config.windows.json
+tests/.tmp-adoption/
