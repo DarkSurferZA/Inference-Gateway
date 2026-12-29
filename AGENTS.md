@@ -16,10 +16,8 @@ Full behaviour is documented in `README.md`; the config reference is `config.exa
 src/               Rust source (main.rs, engine.rs, config.rs, error.rs, log.rs)
 config.example.json          annotated example config, cross-platform
 config.windows.example.json  annotated example config for a Windows host
-tests/             Python end-to-end suites + mocks (tests/mocks/) — no real engines needed
 scripts/build-windows.sh     Windows cross-build (MSVC target + sysroot)
 dist/                        built binaries (gitignored, not committed)
-TEST_PLAN.md                 manual on-host test plan (Windows host verification)
 ```
 
 ## Build
@@ -39,8 +37,9 @@ import-library directory — that is what `scripts/build-windows.sh` does.
 
 ## Test
 
-All test suites run against Python mocks in `tests/mocks/`; a real Strata/Unsloth install
-is not needed. Use the freshly built binary:
+The public repo ships only the app: the Python mock test suites live in the maintainer's
+development workspace (gitignored here), not in this repository. In that workspace, run them
+against the freshly built binary before committing:
 
 ```sh
 python3 tests/e2e_test.py      target/release/inference-gateway   # 109 checks
@@ -50,8 +49,10 @@ python3 tests/launch_test.py   target/release/inference-gateway   # 8 checks
 python3 tests/probe_test.py    target/release/inference-gateway   # 8 checks
 ```
 
-All suites must pass before committing. If you change engine-lifecycle behaviour, extend
-the matching suite rather than testing by hand only.
+They run against Python mocks of both engines (`tests/mocks/`); a real Strata/Unsloth install
+is not needed. All suites must pass before committing. If you change engine-lifecycle behaviour,
+extend the matching suite rather than testing by hand only. Without the suites, at minimum run
+`--check` on both example configs and a live smoke test against a mock or real engine.
 
 ## Run
 
@@ -80,7 +81,7 @@ Config notes an agent often misses:
 - Real keys live in the gitignored `config.json` / `config.windows.json` on the deployment
   host, or in the environment (`STRATA_API_KEY`, `UNSLOTH_API_KEY`).
 - Gitignored (and therefore safe to contain keys): `config.json`, `config.windows.json`,
-  `gateway-cache.json`, `logs/`, `dist/`, `target/`, `tests/.tmp-*`.
+  `gateway-cache.json`, `logs/`, `dist/`, `target/`, `tests/` (dev-only suites), `TEST_PLAN.md`.
 - Test suites use fake keys (`strata-test-key-*`) — that is fine and intentional.
 - Before pushing, verify:
   `git grep -nE 'sk-[a-z]+-[A-Za-z0-9]{16,}' $(git rev-list --all) --`

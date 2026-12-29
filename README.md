@@ -284,50 +284,39 @@ redistributable or MinGW runtime DLLs are needed.
 
 ## Tests
 
-The dev machine has neither Strata nor Unsloth installed, so the gateway is tested end to end against
-Python mocks of both engines (`tests/mocks/`): a mock `strata` CLI/HTTP server that mimics Strata's
-profile list JSON, `/health`, strict `/v1/models`, `/unload?wait=1` rules and `/v1/chat/completions`
-(JSON + SSE), and a mock `unsloth` CLI/HTTP server (multi-model hot-load mode plus the Studio
-`/api/inference/unload` and `/models/unload` endpoints).
+The project is validated by five Python end-to-end suites (191 checks total) that run against
+Python mocks of both engines - a mock `strata` CLI/HTTP server mimicking Strata's profile list JSON,
+`/health`, strict `/v1/models`, `/unload?wait=1` rules and `/v1/chat/completions` (JSON + SSE), and a
+mock `unsloth` CLI/HTTP server (multi-model hot-load mode plus the Studio `/api/inference/unload` and
+`/models/unload` endpoints) - covering config validation, auth, the namespaced catalog, mode
+restrictions, `/v1/engine` modes/start/stop, cold start, switch ordering (unload -> terminate ->
+start), upstream key isolation, incremental SSE, model rewriting, cache persistence, adoption of
+externally started engines, external-app launch/probe lifecycles and graceful shutdown. The suites
+are part of development and are not shipped in this repository.
 
-```sh
-python3 tests/e2e_test.py        target/release/inference-gateway   # 109 checks
-python3 tests/adoption_test.py   target/release/inference-gateway   # 13 checks
-python3 tests/external_test.py   target/release/inference-gateway   # 61 checks
-python3 tests/launch_test.py     target/release/inference-gateway   #  8 checks
-python3 tests/probe_test.py      target/release/inference-gateway   #  8 checks
-```
+Coverage by suite: `e2e` (109 checks) - config validation (comments, env expansion), auth
+(Bearer / x-api-key), namespaced catalog and collisions, non-dynamic mode restrictions,
+`POST /v1/engine` modes/immediate start/stop, cold start, switch ordering (unload -> terminate ->
+start), upstream key isolation (the client key never reaches an engine), incremental SSE delivery,
+lazy-load profiles, model rewriting, upstream error passthrough, cache persistence, graceful
+shutdown; `adoption` (13) - adopting an already-running Strata process, routing to it without
+spawning a second one, model-less default routing, stopping the adopted process (unload + kill by
+port PID) when switching to Unsloth; `external` (61) - the Unsloth Studio desktop-app mode
+(`engines.unsloth.external: true`): clear `engine_not_running` when closed, learning live models,
+`model` rewrites for hot loads (JSON and SSE) without restarts or unloads, unload-then-terminate
+ordering on engine switch / mode switch / `{"stop": true}` / shutdown, re-attaching after the user
+relaunches Studio, cached listing while closed; `launch` (8) - launch-on-demand for a not-yet-known
+`unsloth-...` model, kept online for inference; `probe` (8) - probe-only launches for
+`/v1/models/<id>` lookups, terminated right after the answer.
 
-`e2e_test.py` covers: config validation (comments, env expansion), auth (Bearer / x-api-key),
-namespaced catalog and collisions, non-dynamic mode restrictions, `POST /v1/engine` modes/immediate
-start/stop, cold start, switch ordering (unload -> terminate -> start), upstream key isolation (the
-client key never reaches an engine), incremental SSE delivery, lazy-load profiles, model rewriting,
-upstream error passthrough, cache persistence and graceful shutdown.
-
-`adoption_test.py` covers: adopting an already-running Strata process, routing to it without
-spawning a second one, model-less default routing, and stopping the adopted process (unload + kill
-by port PID) when switching to Unsloth.
-
-`external_test.py` covers the Unsloth Studio desktop-app mode (`engines.unsloth.external: true`):
-clear `engine_not_running` when the app is closed, learning all live models, rewriting `model` for
-hot loads (JSON and SSE) without restarts or unloads, unload-then-terminate when switching to Strata,
-on mode switches, `POST /v1/engine {"stop": true}` and gateway shutdown (verifying unload precedes
-termination, `stop_command` runs, the port closes and the process exits), re-attaching after the user
-relaunches Studio, and listing cached models while the app is closed.
-
-`launch_test.py` (8 checks) covers launch-on-demand: an inference request for a not-yet-known
-`unsloth-...` model boots the app, refreshes the catalog and keeps it online for inference.
-`probe_test.py` (8 checks) covers probe-only launches: a `/v1/models/<id>` lookup for an unknown
-model boots the app to probe, then terminates it again right after the answer.
-
-For building, extending and testing this project with an AI agent, see `AGENTS.md`.
+For building and extending this project with an AI agent, see `AGENTS.md`.
 
 ## Notes and limitations
 
 - **Basalt** is a placeholder in v1: its config block is commented out and mode `basalt` is only
   accepted when `engines.basalt.enabled` is true.
 - **On-host verification**: the gateway has been validated against real engines on a Windows 11 host
-  (Strata 0.2.44 + Unsloth Studio Desktop) per `TEST_PLAN.md` Phases 0-2: cold start, profile switch,
+  (Strata 0.2.44 + Unsloth Studio Desktop, test plan Phases 0-2): cold start, profile switch,
   alias routing, SSE, upstream key isolation, adoption of a manually started engine, crash recovery
   and graceful shutdown all pass. Launch Strata with a free port (example uses `--port 8095`); if a
   real engine differs from the mocks (e.g. key handling, `/health` shape), check `<log_dir>/*.log`,
