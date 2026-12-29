@@ -2325,7 +2325,28 @@ fn start_strata(gw: &Arc<Gateway>, profile: &str) -> Result<Upstream, GatewayErr
     if !sc.api_key.is_empty() {
         envs.push(("STRATA_API_KEY".to_string(), sc.api_key.clone()));
     }
-    let mut child = spawn_logged(&argv, &log_path, &envs, true)
+    // On Windows, start Strata in its OWN visible console window so you can watch its status
+    // output / resource graphs (like running `strata serve` from the desktop). Omitting
+    // CREATE_NO_WINDOW alone is not enough: the child would share the gateway's console with
+    // its stdout redirected to strata.log, so nothing new would be visible. `cmd /C start
+    // /WAIT "" ...` creates a real console window for Strata (and resolves .cmd shims); /WAIT
+    // keeps cmd as the tracked child so early-exit detection and taskkill /T still work.
+    // Strata's output then appears in its window instead of strata.log.
+    #[cfg(windows)]
+    let spawn_argv: Vec<String> = {
+        let mut v = vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "start".to_string(),
+            "/WAIT".to_string(),
+            String::new(),
+        ];
+        v.extend(argv.iter().cloned());
+        v
+    };
+    #[cfg(not(windows))]
+    let spawn_argv: Vec<String> = argv.clone();
+    let mut child = spawn_logged(&spawn_argv, &log_path, &envs, false)
         .map_err(|e| GatewayError::new(502, "engine_start_failed", e))?;
 
     let deadline = Instant::now() + Duration::from_secs(sc.ready_timeout_seconds.max(1));

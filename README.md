@@ -148,8 +148,9 @@ into the forwarded JSON. `server.fallback_to_active_engine` prefers the active e
    instance), it finds the PID listening on the Strata port (`ss`/`lsof` on Linux, `netstat -ano` on
    Windows) and stops it.
 3. Start `engines.strata.start_command` with `{profile}` substituted; stdout/stderr go to `<log_dir>/strata.log`.
-   On Windows Strata is started in a **visible console window** so you can watch its status output
-   (model loading, VRAM usage, readiness); all other engine spawns stay hidden.
+   On Windows Strata runs in its **own visible console window** (`cmd /C start /WAIT`) so you can watch its
+   status output (model loading, VRAM usage, readiness) live; its output then appears in that window
+   instead of strata.log. All other engine spawns stay hidden.
 4. Wait for readiness: `GET <base_url><ready_path>` (default `/health`) until `"loaded": true`. If
    Strata reports `"loaded": false` but `/v1/models` already lists a model (lazy/idle-unloaded
    profile), it counts as ready when `require_loaded` is true. The child exiting early or the timeout
@@ -214,7 +215,11 @@ To seed the cache the very first time, either open Unsloth Studio once, send any
 request, or look one up via `/v1/models/<id>`.
 
 Switches are serialized: concurrent requests wait for the current switch to finish, then the
-requested target is re-checked in case it is already loaded.
+requested target is re-checked in case it is already loaded. Concurrent requests for the same
+target coalesce into one running engine. Note that a switch does **not** wait for a previous
+request's response to finish: a request for a different engine immediately unloads and stops the
+current one, so an in-flight round on the old engine is cut off (its client gets a connection
+error / 502).
 
 **Startup detection**: in the background right after binding its port, the gateway probes every
 enabled engine's `/v1/models` and adopts what is running (Strata profile identified from the learned
