@@ -1,4 +1,4 @@
-//! strata-gateway: a small OpenAI-compatible gateway that hot-swaps between
+//! inference-gateway: a small OpenAI-compatible gateway that hot-swaps between
 //! local inference engines (Strata profiles, Unsloth Studio, ...).
 //!
 //! Every engine listens on its own port. Model ids are namespaced per engine
@@ -34,10 +34,10 @@ macro_rules! reqlog {
 
 fn usage() -> String {
     format!(
-        "strata-gateway {}\n\
+        "inference-gateway {}\n\
          OpenAI-compatible gateway that hot-swaps between Strata profiles and Unsloth Studio.\n\n\
          USAGE:\n\
-         \x20 strata-gateway [OPTIONS] [CONFIG_PATH]\n\n\
+         \x20 inference-gateway [OPTIONS] [CONFIG_PATH]\n\n\
          OPTIONS:\n\
          \x20 -c, --config <PATH>   Path to config JSON (default: $STRATA_GATEWAY_CONFIG or ./config.json)\n\
          \x20     --check           Validate the config and exit\n\
@@ -72,7 +72,7 @@ fn parse_cli(args: &[String]) -> Result<Option<Cli>, String> {
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("strata-gateway {}", VERSION);
+                println!("inference-gateway {}", VERSION);
                 return Ok(None);
             }
             "--check" => cli.check = true,
@@ -113,7 +113,7 @@ fn main() {
 
     // Loud, early breadcrumb: if the process dies before this appears, it never started.
     log!(
-        "strata-gateway {} starting (config: {})",
+        "inference-gateway {} starting (config: {})",
         VERSION,
         config_path.display()
     );
@@ -170,7 +170,7 @@ fn main() {
     }
 
     log!(
-        "strata-gateway {} listening on http://{} (config: {}, mode: {})",
+        "inference-gateway {} listening on http://{} (config: {}, mode: {})",
         VERSION,
         addr,
         config_path.display(),
@@ -203,7 +203,7 @@ fn main() {
             }
         }
     }
-    log!("strata-gateway request loop finished; exiting");
+    log!("inference-gateway request loop finished; exiting");
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +366,7 @@ fn handle(gw: Arc<Gateway>, request: Request) {
         let body = json!({
             "status": "ok",
             "object": "gateway.health",
-            "service": "strata-gateway",
+            "service": "inference-gateway",
             "version": VERSION,
             "engine": gw.mode().as_str(),
             "mode": gw.mode().as_str(),
@@ -384,7 +384,7 @@ fn handle(gw: Arc<Gateway>, request: Request) {
         }
         let body = json!({
             "object": "gateway",
-            "service": "strata-gateway",
+            "service": "inference-gateway",
             "version": VERSION,
             "engine": gw.mode().as_str(),
             "endpoints": ["/health", "/v1/models", "/v1/models/<id>", "/v1/engine", "/v1/chat/completions", "/v1/completions", "/v1/embeddings"],

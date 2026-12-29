@@ -1,12 +1,12 @@
 [package]
-name = "strata-gateway"
+name = "inference-gateway"
 version = "0.1.0"
 edition = "2021"
 description = "OpenAI-compatible gateway that hot-swaps between Strata profiles, Unsloth Studio and other local inference engines"
 license = "MIT"
 
 [[bin]]
-name = "strata-gateway"
+name = "inference-gateway"
 path = "src/main.rs"
 
 [dependencies]

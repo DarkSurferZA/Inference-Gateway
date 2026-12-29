@@ -30,5 +30,5 @@ CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld \
 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -L native=$SYSROOT/lib/x86_64-unknown-windows-msvc" \
     cargo build --release --target x86_64-pc-windows-msvc
 mkdir -p dist
-cp target/x86_64-pc-windows-msvc/release/strata-gateway.exe dist/strata-gateway-windows-x86_64.exe
-ls -l dist/strata-gateway-windows-x86_64.exe
+cp target/x86_64-pc-windows-msvc/release/inference-gateway.exe dist/inference-gateway-windows-x86_64.exe
+ls -l dist/inference-gateway-windows-x86_64.exe

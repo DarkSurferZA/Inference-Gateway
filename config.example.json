@@ -1,5 +1,5 @@
 {
-  // strata-gateway configuration.
+  // inference-gateway configuration.
   // Plain JSON with `//` and `#` line comments (outside strings). No trailing commas.
   // Any string value may reference environment variables: "${VAR}" or "${VAR:-default}".
   //

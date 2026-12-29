@@ -1,4 +1,4 @@
-# strata-gateway
+# inference-gateway
 
 A small, dependency-light Rust gateway that exposes one OpenAI-compatible endpoint in front of
 local inference engines and hot-swaps between them on demand.
@@ -22,16 +22,16 @@ processes it starts: unload -> terminate -> start.
 cp config.example.json config.json
 
 # 2. check it
-./strata-gateway --check --config config.json
+./inference-gateway --check --config config.json
 
 # 3. run (default config path is ./config.json, or set STRATA_GATEWAY_CONFIG)
-./strata-gateway --config config.json
+./inference-gateway --config config.json
 ```
 
 Prebuilt binaries live in `dist/`:
 
-- `dist/strata-gateway-linux-x86_64` - static Linux executable (musl, no runtime dependencies)
-- `dist/strata-gateway-windows-x86_64.exe` - Windows executable
+- `dist/inference-gateway-linux-x86_64` - static Linux executable (musl, no runtime dependencies)
+- `dist/inference-gateway-windows-x86_64.exe` - Windows executable
 
 Try it:
 
@@ -255,7 +255,7 @@ Logs: the gateway logs to stdout/stderr; engine output goes to `<log_dir>/strata
 Requires Rust (stable).
 
 ```sh
-cargo build --release                          # host build: target/release/strata-gateway
+cargo build --release                          # host build: target/release/inference-gateway
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl   # static Linux binary
 ```
@@ -265,11 +265,11 @@ import-library sysroot, static CRT):
 
 ```sh
 rustup target add x86_64-pc-windows-msvc
-scripts/build-windows.sh [path-to-windows-msvc-sysroot]   # -> dist/strata-gateway-windows-x86_64.exe
+scripts/build-windows.sh [path-to-windows-msvc-sysroot]   # -> dist/inference-gateway-windows-x86_64.exe
 ```
 
 The script header has the download/extract commands for the `windows-msvc-sysroot` import libraries
-(that is how `dist/strata-gateway-windows-x86_64.exe` was built). The old MinGW-w64
+(that is how `dist/inference-gateway-windows-x86_64.exe` was built). The old MinGW-w64
 (`x86_64-pc-windows-gnu`) cross build was dropped: binaries from it crashed at startup with
 `0xC0000005` on Windows 11 even for a hello-world. The MSVC binary only imports standard Windows
 system DLLs (KERNEL32, ntdll, api-ms-win-core-synch-l1-2-0, bcryptprimitives, WS2_32); no VC++
@@ -284,9 +284,9 @@ profile list JSON, `/health`, strict `/v1/models`, `/unload?wait=1` rules and `/
 `/api/inference/unload` and `/models/unload` endpoints).
 
 ```sh
-python3 tests/e2e_test.py        target/release/strata-gateway   # 109 checks
-python3 tests/adoption_test.py   target/release/strata-gateway   # 13 checks
-python3 tests/external_test.py   target/release/strata-gateway   # 61 checks
+python3 tests/e2e_test.py        target/release/inference-gateway   # 109 checks
+python3 tests/adoption_test.py   target/release/inference-gateway   # 13 checks
+python3 tests/external_test.py   target/release/inference-gateway   # 61 checks
 ```
 
 `e2e_test.py` covers: config validation (comments, env expansion), auth (Bearer / x-api-key),
