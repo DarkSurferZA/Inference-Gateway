@@ -275,14 +275,15 @@ dashboard instead of plain log lines (`--no-tui` forces plain logging, e.g. for 
 - **TRAFFIC**: in-flight, queued, totals ok/err, token in/out (counted from the engines' OpenAI
   `usage` objects - JSON bodies and SSE `usage` chunks; engines that do not report usage show 0),
   last model, and a req/s sparkline (2 min).
-- **SYSTEM**: total + per-core CPU utilisation, RAM/swap (free + used), per-GPU name, temp,
+- **SYSTEM**: total + per-core CPU utilisation, RAM (used + free), per-GPU name, temp,
   utilisation and VRAM used/total (via `nvidia-smi`, or AMD sysfs on Linux; "n/a" when neither
   is available). Percentages and GPU temperatures are colour-coded (green / yellow / red).
 - **LOG**: the tail of the normal log stream (warnings highlighted).
 
 The middle panels and their bars scale with the terminal size instead of staying fixed to the
-left/top corner. On Windows, per-core CPU utilisation uses `NtQuerySystemInformation` with
-`SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION`; the CPU core list shows more cores in taller terminals.
+left/top corner. On Windows, aggregate CPU uses `GetSystemTimes`; per-core utilisation uses
+`NtQuerySystemInformation` with `SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION` when that is
+available, and the core list shows more cores in taller terminals.
 
 Keys: `q` quit (same graceful shutdown as Ctrl+C), `r` refresh the catalog, `s` stop the active
 engine and `m` cycle engine mode - both ask for a second press to confirm.

@@ -599,18 +599,10 @@ fn draw_system(f: &mut ratatui::Frame, snap: &Arc<Mutex<Snapshot>>, area: ratatu
     let inner_h = area.height.saturating_sub(2) as usize;
     let mut lines: Vec<Line> = Vec::new();
 
-    let memory_lines = if s.mem_total_mib > 0 {
-        if s.swap_total_mib > 0 {
-            2
-        } else {
-            1
-        }
-    } else {
-        1
-    };
+    let memory_lines = 1;
     let gpu_lines = if s.gpus.is_empty() { 1 } else { s.gpus.len() * 2 };
 
-    if !s.cores.is_empty() {
+    if s.cpu_available || !s.cores.is_empty() {
         let color = pct_color(s.cpu_total_pct);
         let total_bar = fit_bar_width(aw, 13, 28);
         lines.push(Line::from(vec![
@@ -623,7 +615,7 @@ fn draw_system(f: &mut ratatui::Frame, snap: &Arc<Mutex<Snapshot>>, area: ratatu
             Span::styled(format!("{:>3.0}%", s.cpu_total_pct), Style::default().fg(color)),
         ]));
 
-        // Per-core bars, as many as fit without pushing RAM/swap/GPU off-screen.
+        // Per-core bars, as many as fit without pushing RAM/GPU off-screen.
         let reserve_more_line = if s.cores.len() > 1 { 1 } else { 0 };
         let core_room = inner_h
             .saturating_sub(1 /*cpu total*/ + memory_lines + gpu_lines + reserve_more_line);
@@ -646,6 +638,11 @@ fn draw_system(f: &mut ratatui::Frame, snap: &Arc<Mutex<Snapshot>>, area: ratatu
                 Style::default().fg(Color::DarkGray),
             )));
         }
+    } else {
+        lines.push(Line::from(Span::styled(
+            " CPU  n/a",
+            Style::default().fg(Color::DarkGray),
+        )));
     }
 
     if s.mem_total_mib > 0 {
@@ -661,19 +658,6 @@ fn draw_system(f: &mut ratatui::Frame, snap: &Arc<Mutex<Snapshot>>, area: ratatu
             ),
             Span::raw(format!(" {} (free {})", gib(used_mib), gib(s.mem_avail_mib))),
         ]));
-        if s.swap_total_mib > 0 {
-            let swap_pct = 100.0 * s.swap_used_mib as f64 / s.swap_total_mib as f64;
-            let swap_color = pct_color(swap_pct);
-            let swap_bar = fit_bar_width(aw, 18, 22);
-            lines.push(Line::from(vec![
-                Span::raw(" swap "),
-                Span::styled(
-                    bar(swap_pct, swap_bar as u16),
-                    Style::default().fg(swap_color),
-                ),
-                Span::raw(format!(" {} / {}", gib(s.swap_used_mib), gib(s.swap_total_mib))),
-            ]));
-        }
     } else {
         lines.push(Line::from(Span::styled(
             " RAM  n/a",

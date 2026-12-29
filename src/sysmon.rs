@@ -2,8 +2,9 @@
 //! temp/utilisation/VRAM).
 //!
 //! Linux: /proc/stat, /proc/meminfo, NVIDIA via nvidia-smi, AMD via sysfs.
-//! Windows: kernel32!GlobalMemoryStatusEx, ntdll!NtQuerySystemInformation
-//! (SystemProcessorPerformanceInformation) for per-core CPU, GPU via nvidia-smi.
+//! Windows: kernel32!GetSystemTimes / GlobalMemoryStatusEx, plus
+//! ntdll!NtQuerySystemInformation (SystemProcessorPerformanceInformation) for
+//! per-core CPU when available; GPU via nvidia-smi.
 //! Any unavailable source is reported as None and rendered as "n/a".
 
 use crate::engine::run_command_capture;
@@ -20,12 +21,11 @@ pub struct GpuStat {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
+    pub cpu_available: bool,
     pub cpu_total_pct: f64,
     pub cores: Vec<f64>,
     pub mem_total_mib: u64,
     pub mem_avail_mib: u64,
-    pub swap_total_mib: u64,
-    pub swap_used_mib: u64,
     pub gpus: Vec<GpuStat>,
 }
 
@@ -47,8 +47,8 @@ impl Sampler {
     }
 
     pub fn sample(&mut self) -> Snapshot {
-        let (total, cores) = cpu_percent(&mut self.prev_cpu);
-        let (mem_total, mem_avail, swap_total, swap_used) = memory();
+        let (cpu_available, total, cores) = cpu_percent(&mut self.prev_cpu);
+        let (mem_total, mem_avail) = memory();
         // GPU probes shell out to nvidia-smi: at most every 2 s, and a failed
         // probe is not retried for 30 s.
         let due = self.last_gpu_probe.map(|t| t.elapsed() >= Duration::from_secs(2)).unwrap_or(true);
@@ -65,12 +65,11 @@ impl Sampler {
             }
         }
         Snapshot {
+            cpu_available,
             cpu_total_pct: total,
             cores,
             mem_total_mib: mem_total,
             mem_avail_mib: mem_avail,
-            swap_total_mib: swap_total,
-            swap_used_mib: swap_used,
             gpus: self.gpu_cache.clone(),
         }
     }
@@ -226,8 +225,9 @@ fn read_proc_stat() -> (Vec<u64>, Vec<u64>) {
 }
 
 #[cfg(unix)]
-fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
+fn cpu_percent(prev: &mut CpuPrev) -> (bool, f64, Vec<f64>) {
     let (totals, idles) = read_proc_stat();
+    let available = !totals.is_empty();
     let mut out = Vec::new();
     for i in 0..totals.len() {
         let (Some(pt), Some(pi), Some(t), Some(idl)) = (
@@ -249,7 +249,7 @@ fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
     // out[0] is the aggregate "cpu" line; out[1..] are the actual cores.
     let total = out.first().copied().unwrap_or(0.0);
     let cores = if out.len() > 1 { out[1..].to_vec() } else { Vec::new() };
-    (total, cores)
+    (available, total, cores)
 }
 
 // ---------------------------------------------------------------------------
@@ -260,13 +260,18 @@ fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
 struct CpuPrev {
     idle: Vec<i64>,
     busy: Vec<i64>,
+    total: Option<(u64, u64, u64)>,
 }
 
 #[cfg(windows)]
 impl CpuPrev {
     fn first() -> CpuPrev {
         let (idle, busy) = read_cpu_times();
-        CpuPrev { idle, busy }
+        CpuPrev {
+            idle,
+            busy,
+            total: read_total_times(),
+        }
     }
 }
 
@@ -344,7 +349,56 @@ fn read_cpu_times() -> (Vec<i64>, Vec<i64>) {
 }
 
 #[cfg(windows)]
-fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemTimes(
+        lp_idle_time: *mut u64,
+        lp_kernel_time: *mut u64,
+        lp_user_time: *mut u64,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn read_total_times() -> Option<(u64, u64, u64)> {
+    let mut idle = 0u64;
+    let mut kernel = 0u64;
+    let mut user = 0u64;
+    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+        None
+    } else {
+        Some((idle, kernel, user))
+    }
+}
+
+#[cfg(windows)]
+fn cpu_percent(prev: &mut CpuPrev) -> (bool, f64, Vec<f64>) {
+    // Aggregate CPU always uses GetSystemTimes when available. This keeps the
+    // dashboard showing CPU even where per-processor NtQuerySystemInformation
+    // fails (non-admin shells, restricted policies, VMs, ...).
+    let total_now = read_total_times();
+    let total_available = total_now.is_some() && prev.total.is_some();
+    let total = if let (
+        Some((idle, kernel, user)),
+        Some((prev_idle, prev_kernel, prev_user)),
+    ) = (total_now, prev.total)
+    {
+        let d_idle = idle.saturating_sub(prev_idle);
+        let d_kernel = kernel.saturating_sub(prev_kernel);
+        let d_user = user.saturating_sub(prev_user);
+        // GetSystemTimes: kernel time includes idle time.
+        let d_total = d_kernel.saturating_add(d_user);
+        let busy = d_total.saturating_sub(d_idle);
+        let pct = if d_total > 0 {
+            (busy as f64 / d_total as f64) * 100.0
+        } else {
+            0.0
+        };
+        pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    prev.total = total_now;
+
     let (idle, busy) = read_cpu_times();
     let mut out = Vec::new();
     for i in 0..idle.len() {
@@ -360,14 +414,12 @@ fn cpu_percent(prev: &mut CpuPrev) -> (f64, Vec<f64>) {
         let pct = if d_total > 0.0 { (d_busy / d_total) * 100.0 } else { 0.0 };
         out.push(pct.clamp(0.0, 100.0));
     }
-    prev.idle = idle;
-    prev.busy = busy;
-    let total = if out.is_empty() {
-        0.0
-    } else {
-        out.iter().sum::<f64>() / out.len() as f64
-    };
-    (total, out)
+    prev.idle = idle.clone();
+    prev.busy = busy.clone();
+    if idle.is_empty() {
+        return (total_available, total, Vec::new());
+    }
+    (total_available, total, out)
 }
 
 #[cfg(windows)]
@@ -391,7 +443,7 @@ extern "system" {
 }
 
 #[cfg(windows)]
-fn memory() -> (u64, u64, u64, u64) {
+fn memory() -> (u64, u64) {
     let mut m = MemoryStatusEx {
         length: std::mem::size_of::<MemoryStatusEx>() as u32,
         memory_load: 0,
@@ -404,23 +456,16 @@ fn memory() -> (u64, u64, u64, u64) {
         avail_ext_virtual: 0,
     };
     if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
-        return (0, 0, 0, 0);
+        return (0, 0);
     }
     let gib = |b: u64| b / 1048576;
-    (
-        gib(m.total_phys),
-        gib(m.avail_phys),
-        gib(m.total_pagefile.saturating_sub(m.total_phys)),
-        gib(m.total_pagefile
-            .saturating_sub(m.avail_pagefile)
-            .saturating_sub(m.total_phys.saturating_sub(m.avail_phys))),
-    )
+    (gib(m.total_phys), gib(m.avail_phys))
 }
 
 #[cfg(unix)]
-fn memory() -> (u64, u64, u64, u64) {
+fn memory() -> (u64, u64) {
     let Ok(content) = std::fs::read_to_string("/proc/meminfo") else {
-        return (0, 0, 0, 0);
+        return (0, 0);
     };
     let mut fields = std::collections::HashMap::new();
     for line in content.lines() {
@@ -442,10 +487,5 @@ fn memory() -> (u64, u64, u64, u64) {
     } else {
         get("MemFree") + get("Buffers") + get("Cached")
     };
-    (
-        mib(get("MemTotal")),
-        mib(avail),
-        mib(get("SwapTotal")),
-        mib(get("SwapTotal").saturating_sub(get("SwapFree"))),
-    )
+    (mib(get("MemTotal")), mib(avail))
 }

@@ -21,7 +21,7 @@ src/               Rust source:
   log.rs                   timestamped logging + in-memory ring for the TUI log panel
   metrics.rs               traffic counters, OpenAI usage extraction (JSON + SSE)
   sysmon.rs                system stats for the TUI (CPU/RAM/GPU; procfs/sysfs, nvidia-smi,
-                           GlobalMemoryStatusEx, NtQuerySystemInformation)
+                           GlobalMemoryStatusEx / GetSystemTimes, NtQuerySystemInformation)
   tui.rs                   ratatui dashboard (auto-on for terminals; --tui/--no-tui)
 config.example.json          annotated example config, cross-platform
 config.windows.example.json  annotated example config for a Windows host
